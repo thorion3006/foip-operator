@@ -178,7 +178,9 @@ budget is unsuitable; cleanup becomes `Degraded` when its bounded budget is
 exhausted.
 
 After correcting a blocked/degraded cause, request one controlled retry by
-changing the reconciliation token:
+changing the reconciliation token. The retry restarts at `Selecting`; if the
+current target is still the healthiest node it is kept and the transition
+re-runs every gate from `PreparingTarget`:
 
 ```sh
 kubectl annotate foip my-failover-ip \

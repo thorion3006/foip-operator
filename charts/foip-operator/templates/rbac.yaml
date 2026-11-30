@@ -19,6 +19,14 @@ rules:
 - apiGroups: [foip.noshoes.xyz]
   resources: [failoverprobes]
   verbs: [get, list, watch]
+- apiGroups: [foip.noshoes.xyz]
+  resources: [failoverprobes/status]
+  verbs: [get, update, patch]
+# FailoverIp events land in each FailoverIp's namespace, not only the release
+# namespace, so this is cluster-scoped.
+- apiGroups: [events.k8s.io]
+  resources: [events]
+  verbs: [create, patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

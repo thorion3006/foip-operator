@@ -102,6 +102,12 @@ The persisted state machine moves through these phases:
 
 `Idle -> Selecting -> Stabilizing -> PreparingTarget -> TargetPrepared -> RoutingProvider -> VerifyingProvider -> VerifyingTraffic -> Committing -> CleaningStaleOwners -> Succeeded`
 
+When `Selecting` finds no candidate better than the current target (an
+adopted provider owner, a manual retry, or a canceled stabilization), it skips
+`Stabilizing` and moves straight to `PreparingTarget` with the same target.
+Every later gate still runs; the provider is only re-routed if it no longer
+points at the target.
+
 The controller may also move to `Degraded` or `Blocked` when a safety gate
 fails, a provider mutation cannot be verified, or a contradictory persisted
 state is detected.

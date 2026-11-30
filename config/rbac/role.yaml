@@ -14,6 +14,13 @@ rules:
   - list
   - watch
 - apiGroups:
+  - events.k8s.io
+  resources:
+  - events
+  verbs:
+  - create
+  - patch
+- apiGroups:
   - foip.noshoes.xyz
   resources:
   - failoverips
@@ -27,6 +34,7 @@ rules:
   - foip.noshoes.xyz
   resources:
   - failoverips/status
+  - failoverprobes/status
   verbs:
   - get
   - patch

@@ -15,7 +15,9 @@ func TestCanTransition(t *testing.T) {
 		want bool
 	}{
 		{name: "select after idle", from: FailoverPhaseIdle, to: FailoverPhaseSelecting, want: true},
-		{name: "prepare after selecting is illegal", from: FailoverPhaseSelecting, to: FailoverPhasePreparingTarget, want: false},
+		{name: "selecting retains the current target", from: FailoverPhaseSelecting, to: FailoverPhasePreparingTarget, want: true},
+		{name: "selecting cannot skip preparation", from: FailoverPhaseSelecting, to: FailoverPhaseRoutingProvider, want: false},
+		{name: "selecting cannot skip to traffic verification", from: FailoverPhaseSelecting, to: FailoverPhaseVerifyingTraffic, want: false},
 		{name: "stabilize can cancel", from: FailoverPhaseStabilizing, to: FailoverPhaseSelecting, want: true},
 		{name: "route skips preparation is illegal", from: FailoverPhaseTargetPrepared, to: FailoverPhaseSucceeded, want: false},
 		{name: "blocked can be retried", from: FailoverPhaseBlocked, to: FailoverPhaseSelecting, want: true},

@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -94,7 +95,8 @@ func TestRecoverPostRouteFailurePolicies(t *testing.T) {
 			provider := &countingFailoverIPClient{serverID: 202, routeTarget: 101, routeErr: tt.providerError}
 			reconciler := &FailoverIpReconciler{Client: client, APIReader: client, Scheme: scheme}
 
-			commit, result, err := reconciler.recoverPostRouteFailure(ctx, foip, provider, 17)
+			probeErr := errors.New("PostRoute probe gate failed: status 503")
+			commit, result, err := reconciler.recoverPostRouteFailure(ctx, foip, provider, 17, probeErr)
 			if err != nil {
 				t.Fatalf("recover: %v", err)
 			}
@@ -113,6 +115,10 @@ func TestRecoverPostRouteFailurePolicies(t *testing.T) {
 			}
 			if stored.Status.Phase != tt.wantPhase {
 				t.Fatalf("phase = %q, want %q", stored.Status.Phase, tt.wantPhase)
+			}
+			// The probe gate error must reach status, whatever the policy did.
+			if !strings.Contains(stored.Status.LastError, probeErr.Error()) {
+				t.Fatalf("lastError = %q, want it to contain %q", stored.Status.LastError, probeErr.Error())
 			}
 		})
 	}
@@ -181,7 +187,7 @@ func TestRollbackRecoveryIsIdempotentAndFenced(t *testing.T) {
 		resource := newResource("202")
 		client := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(resource).WithRuntimeObjects(resource, node).Build()
 		reconciler := &FailoverIpReconciler{Client: client, APIReader: client, Scheme: scheme}
-		_, _, err := reconciler.recoverPostRouteFailure(context.Background(), resource, provider, 17)
+		_, _, err := reconciler.recoverPostRouteFailure(context.Background(), resource, provider, 17, errors.New("PostRoute probe gate failed: status 503"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -195,7 +201,7 @@ func TestRollbackRecoveryIsIdempotentAndFenced(t *testing.T) {
 		resource := newResource("202")
 		client := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(resource).WithRuntimeObjects(resource, node).Build()
 		reconciler := &FailoverIpReconciler{Client: client, APIReader: client, Scheme: scheme}
-		_, _, err := reconciler.recoverPostRouteFailure(context.Background(), resource, provider, 17)
+		_, _, err := reconciler.recoverPostRouteFailure(context.Background(), resource, provider, 17, errors.New("PostRoute probe gate failed: status 503"))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -24,7 +24,7 @@ const (
 // be able to skip a safety gate during restart recovery.
 var legalPhaseTransitions = map[FailoverPhase]map[FailoverPhase]struct{}{
 	FailoverPhaseIdle:                {FailoverPhaseSelecting: {}},
-	FailoverPhaseSelecting:           {FailoverPhaseStabilizing: {}, FailoverPhaseBlocked: {}},
+	FailoverPhaseSelecting:           {FailoverPhaseStabilizing: {}, FailoverPhasePreparingTarget: {}, FailoverPhaseBlocked: {}},
 	FailoverPhaseStabilizing:         {FailoverPhasePreparingTarget: {}, FailoverPhaseSelecting: {}, FailoverPhaseBlocked: {}},
 	FailoverPhasePreparingTarget:     {FailoverPhaseTargetPrepared: {}, FailoverPhaseBlocked: {}},
 	FailoverPhaseTargetPrepared:      {FailoverPhaseRoutingProvider: {}, FailoverPhaseBlocked: {}},

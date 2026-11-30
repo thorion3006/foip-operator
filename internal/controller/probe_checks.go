@@ -93,7 +93,7 @@ func evaluateProbePhase(ctx context.Context, reader client.Reader, foip netcupv1
 		results = append(results, result)
 		if writer, ok := reader.(client.Client); ok {
 			if err := persistProbeObservation(ctx, writer, &resource, result, successCount, failureCount); err != nil {
-				return err
+				return fmt.Errorf("persisting probe %s observation: %w", ref.Name, err)
 			}
 		}
 	}

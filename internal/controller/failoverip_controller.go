@@ -50,11 +50,17 @@ const (
 	preparationPollInterval = 2 * time.Second
 	providerVerifyInterval  = 2 * time.Second
 	providerVerifyAttempts  = 15
+
+	// eventAction is the events.k8s.io/v1 action for every FailoverIp event;
+	// the API rejects events without one.
+	eventAction = "Reconcile"
 )
 
 // +kubebuilder:rbac:groups=foip.noshoes.xyz,resources=failoverips,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=foip.noshoes.xyz,resources=failoverips/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=foip.noshoes.xyz,resources=failoverprobes,verbs=get;list;watch
+// +kubebuilder:rbac:groups=foip.noshoes.xyz,resources=failoverprobes/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
 
@@ -324,6 +330,28 @@ func (r *FailoverIpReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if foip.Status.TargetNode == "" {
 		return ctrl.Result{RequeueAfter: r.requeueAfter}, nil
 	}
+	if foip.Status.Phase == netcupv1.FailoverPhaseSelecting {
+		// No candidate beats the current target (an adopted provider owner, a
+		// manual retry, or a canceled stabilization). Keep it and re-run every
+		// gate from local preparation; the provider is only mutated if it does
+		// not already route to the target.
+		patch := client.MergeFrom(foip.DeepCopy())
+		now := metav1.Now()
+		if err := r.advanceTransition(&foip.Status, netcupv1.FailoverPhasePreparingTarget, now); err != nil {
+			return ctrl.Result{}, err
+		}
+		foip.Status.CandidateSince = nil
+		foip.Status.CandidateFailureCount = 0
+		foip.Status.CandidateRecoveryCount = 0
+		if foip.Status.CandidateReason == "" {
+			foip.Status.CandidateReason = "current target retained"
+		}
+		if err := r.Status().Patch(ctx, &foip, patch); err != nil {
+			return ctrl.Result{}, err
+		}
+		log.Info("Retained current failover target", "node", foip.Status.TargetNode)
+		return ctrl.Result{RequeueAfter: preparationPollInterval}, nil
+	}
 	if foip.Status.Phase == netcupv1.FailoverPhaseSucceeded {
 		return ctrl.Result{RequeueAfter: r.requeueAfter}, nil
 	}
@@ -361,6 +389,7 @@ func (r *FailoverIpReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 	if foip.Status.Phase == netcupv1.FailoverPhaseTargetPrepared || foip.Status.Phase == netcupv1.FailoverPhaseRoutingProvider {
 		if err := evaluateProbePhase(ctx, r.Client, foip, netcupv1.ProbePhasePreRoute); err != nil {
+			log.Error(err, "Pre-route probe gate failed")
 			patch := client.MergeFrom(foip.DeepCopy())
 			foip.Status.LastError = err.Error()
 			if patchErr := r.Status().Patch(ctx, &foip, patch); patchErr != nil {
@@ -488,8 +517,9 @@ func (r *FailoverIpReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 		return ctrl.Result{RequeueAfter: preparationPollInterval}, nil
 	}
-	if err := evaluateProbePhase(ctx, r.Client, foip, netcupv1.ProbePhasePostRoute); err != nil {
-		commitDegraded, recoveryResult, recoveryErr := r.recoverPostRouteFailure(ctx, &foip, nc, foipID)
+	if probeErr := evaluateProbePhase(ctx, r.Client, foip, netcupv1.ProbePhasePostRoute); probeErr != nil {
+		log.Error(probeErr, "Post-route probe gate failed")
+		commitDegraded, recoveryResult, recoveryErr := r.recoverPostRouteFailure(ctx, &foip, nc, foipID, probeErr)
 		if recoveryErr != nil {
 			return ctrl.Result{}, recoveryErr
 		}
@@ -587,7 +617,7 @@ func (r *FailoverIpReconciler) persistInvalidSpec(ctx context.Context, foip *net
 
 func (r *FailoverIpReconciler) emitEvent(foip *netcupv1.FailoverIp, eventType, reason, message string) {
 	if r.Recorder != nil && r.eventAllowed(foip, eventType, reason, message) {
-		r.Recorder.Eventf(foip, nil, eventType, reason, "", "%s", message)
+		r.Recorder.Eventf(foip, nil, eventType, reason, eventAction, "%s", message)
 	}
 }
 
