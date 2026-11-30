@@ -124,3 +124,27 @@ func FuzzValidateStatusRejectsImpossibleSucceededOwnership(f *testing.F) {
 		}
 	})
 }
+
+func TestValidateStatusSourceEqualsTargetOnlyRejectedDuringHandoff(t *testing.T) {
+	allowed := []FailoverPhase{
+		FailoverPhaseSelecting, FailoverPhaseStabilizing, FailoverPhaseCommitting,
+		FailoverPhaseCleaningStaleOwners, FailoverPhaseSucceeded, FailoverPhaseDegraded, FailoverPhaseBlocked,
+	}
+	rejected := []FailoverPhase{
+		FailoverPhasePreparingTarget, FailoverPhaseTargetPrepared, FailoverPhaseRoutingProvider,
+		FailoverPhaseVerifyingProvider, FailoverPhaseVerifyingTraffic,
+	}
+	status := func(phase FailoverPhase) FailoverIpStatus {
+		return FailoverIpStatus{TransitionID: "t", Phase: phase, SourceNode: "node-a", TargetNode: "node-a", LocalOwners: []string{"node-a"}}
+	}
+	for _, phase := range allowed {
+		if err := ValidateStatus(status(phase)); err != nil {
+			t.Errorf("%s with source == target rejected: %v", phase, err)
+		}
+	}
+	for _, phase := range rejected {
+		if err := ValidateStatus(status(phase)); err == nil {
+			t.Errorf("%s with source == target accepted", phase)
+		}
+	}
+}

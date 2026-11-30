@@ -511,15 +511,25 @@ func TestFailoverIpReconciler_CompletesMakeBeforeBreakHandoff(t *testing.T) {
 // A manual retry on a healthy owner that already holds the provider route and
 // the local /32 must re-run the gates and succeed, not dead-end in Selecting.
 func TestFailoverIpReconciler_ManualRetryConvergesOnCurrentOwner(t *testing.T) {
+	// Degraded by a post-route probe failure: the old owner is still the source.
+	testManualRetryConverges(t, "manual-retry-resource", "retry-old-node")
+}
+
+// Degraded by a cleanup timeout after commit: source == target. The status
+// must stay valid and the retry must clear the duplicate source.
+func TestFailoverIpReconciler_ManualRetryConvergesAfterCommittedDegrade(t *testing.T) {
+	testManualRetryConverges(t, "manual-retry-committed", "retry-node")
+}
+
+func testManualRetryConverges(t *testing.T, resourceName, sourceName string) {
+	t.Helper()
+	secretName := resourceName + "-credentials"
 	const (
-		resourceName = "manual-retry-resource"
-		namespace    = "default"
-		nodeName     = "retry-node"
-		sourceName   = "retry-old-node"
-		secretName   = "manual-retry-credentials"
-		failoverIP   = "1.2.3.5"
-		serverID     = "23456"
-		token        = "retry-1"
+		namespace  = "default"
+		nodeName   = "retry-node"
+		failoverIP = "1.2.3.5"
+		serverID   = "23456"
+		token      = "retry-1"
 	)
 
 	ctx := context.Background()
@@ -656,5 +666,105 @@ func TestEmitEventSetsAction(t *testing.T) {
 	// events.k8s.io/v1 rejects events with an empty action.
 	if recorder.actions[0] == "" {
 		t.Fatal("event action is empty")
+	}
+}
+
+// After a committed transition SourceNode == TargetNode. When a better node
+// appears, Succeeded -> Selecting keeps that equality, and the next reconcile
+// must start stabilizing instead of blocking on an "invalid" status.
+func TestFailoverIpReconciler_FailsOverAgainAfterCommittedTransition(t *testing.T) {
+	const (
+		resourceName = "second-failover"
+		namespace    = "default"
+		ownerName    = "second-owner"
+		betterName   = "second-better"
+		secretName   = "second-failover-credentials"
+	)
+
+	ctx := context.Background()
+	fakeClient := &fakeFailoverIPClient{findFOIPID: 17, serverID: 31001}
+	originalNewFailoverIPClient := newFailoverIPClient
+	newFailoverIPClient = func(int, string) failoverIPClient {
+		return fakeClient
+	}
+	t.Cleanup(func() {
+		newFailoverIPClient = originalNewFailoverIPClient
+	})
+
+	resource := &netcupv1.FailoverIp{
+		Name:      resourceName,
+		Namespace: namespace,
+		Spec:      netcupv1.FailoverIpSpec{IP: "1.2.3.6", SecretName: secretName, FailureThreshold: 1},
+	}
+	if err := k8sClient.Create(ctx, resource); err != nil {
+		t.Fatalf("create failoverip: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = k8sClient.Delete(ctx, &netcupv1.FailoverIp{Name: resourceName, Namespace: namespace})
+	})
+	var persisted netcupv1.FailoverIp
+	if err := k8sClient.Get(ctx, types.NamespacedName{Name: resourceName, Namespace: namespace}, &persisted); err != nil {
+		t.Fatalf("get created failoverip: %v", err)
+	}
+	persisted.Status = netcupv1.FailoverIpStatus{
+		TransitionID:          "transition-committed",
+		Phase:                 netcupv1.FailoverPhaseSucceeded,
+		SourceNode:            ownerName,
+		TargetNode:            ownerName,
+		LocalOwners:           []string{ownerName},
+		ProviderObservedOwner: "31001",
+	}
+	if err := k8sClient.Status().Update(ctx, &persisted); err != nil {
+		t.Fatalf("persist succeeded status: %v", err)
+	}
+
+	secret := &corev1.Secret{
+		Name:      secretName,
+		Namespace: namespace,
+		Data:      map[string][]byte{"userId": []byte("42"), "refreshToken": []byte("refresh-token")},
+	}
+	if err := k8sClient.Create(ctx, secret); err != nil {
+		t.Fatalf("create secret: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = k8sClient.Delete(ctx, &corev1.Secret{Name: secretName, Namespace: namespace})
+	})
+
+	for name, ready := range map[string]corev1.ConditionStatus{ownerName: corev1.ConditionFalse, betterName: corev1.ConditionTrue} {
+		serverID := "31001"
+		if name == betterName {
+			serverID = "31002"
+		}
+		node := &corev1.Node{
+			Name:        name,
+			Annotations: map[string]string{netcupv1.ServerIDAnnotation: serverID, netcupv1.MACAnnotation: "de:ad:be:ef:00:03"},
+		}
+		if err := k8sClient.Create(ctx, node); err != nil {
+			t.Fatalf("create node %s: %v", name, err)
+		}
+		t.Cleanup(func() {
+			_ = k8sClient.Delete(ctx, &corev1.Node{Name: name})
+		})
+		node.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: ready}}
+		if err := k8sClient.Status().Update(ctx, node); err != nil {
+			t.Fatalf("set node %s readiness: %v", name, err)
+		}
+	}
+
+	controllerReconciler := &FailoverIpReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme()}
+	var updated netcupv1.FailoverIp
+	for i := range 6 {
+		if _, err := controllerReconciler.Reconcile(ctx, reconcile.Request{Name: resourceName, Namespace: namespace}); err != nil {
+			t.Fatalf("reconcile %d: %v", i, err)
+		}
+		if err := k8sClient.Get(ctx, types.NamespacedName{Name: resourceName, Namespace: namespace}, &updated); err != nil {
+			t.Fatalf("get failoverip: %v", err)
+		}
+		if updated.Status.Phase == netcupv1.FailoverPhaseStabilizing || updated.Status.Phase == netcupv1.FailoverPhaseBlocked {
+			break
+		}
+	}
+	if updated.Status.Phase != netcupv1.FailoverPhaseStabilizing {
+		t.Fatalf("phase = %q (lastError %q), want Stabilizing", updated.Status.Phase, updated.Status.LastError)
 	}
 }

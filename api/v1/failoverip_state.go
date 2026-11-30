@@ -38,6 +38,19 @@ var legalPhaseTransitions = map[FailoverPhase]map[FailoverPhase]struct{}{
 	FailoverPhaseBlocked:             {FailoverPhaseSelecting: {}},
 }
 
+// handoffPhases move the address from SourceNode to TargetNode, so the two
+// must differ. Committing records the target as the new source, and that
+// equality legitimately persists through Succeeded and into the next
+// Selecting/Stabilizing, or into Degraded/Blocked, until a new target is
+// chosen.
+var handoffPhases = map[FailoverPhase]struct{}{
+	FailoverPhasePreparingTarget:   {},
+	FailoverPhaseTargetPrepared:    {},
+	FailoverPhaseRoutingProvider:   {},
+	FailoverPhaseVerifyingProvider: {},
+	FailoverPhaseVerifyingTraffic:  {},
+}
+
 // CanTransition reports whether moving between persisted phases is legal.
 func CanTransition(from, to FailoverPhase) bool {
 	_, ok := legalPhaseTransitions[from][to]
@@ -57,10 +70,10 @@ func ValidateStatus(status FailoverIpStatus) error {
 	if _, known := legalPhaseTransitions[status.Phase]; !known {
 		return fmt.Errorf("unknown failover phase %q", status.Phase)
 	}
-	if status.TargetNode != "" && status.SourceNode != "" && status.TargetNode == status.SourceNode &&
-		status.Phase != FailoverPhaseCommitting && status.Phase != FailoverPhaseCleaningStaleOwners &&
-		status.Phase != FailoverPhaseSucceeded && status.Phase != FailoverPhaseIdle {
-		return fmt.Errorf("source and target node are identical: %s", status.TargetNode)
+	if status.TargetNode != "" && status.SourceNode != "" && status.TargetNode == status.SourceNode {
+		if _, inFlight := handoffPhases[status.Phase]; inFlight {
+			return fmt.Errorf("source and target node are identical: %s", status.TargetNode)
+		}
 	}
 	if status.Phase == FailoverPhaseSucceeded && len(status.LocalOwners) != 1 {
 		return fmt.Errorf("succeeded transition has %d local owners, want exactly one", len(status.LocalOwners))

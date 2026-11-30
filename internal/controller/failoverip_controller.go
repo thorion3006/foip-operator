@@ -343,6 +343,12 @@ func (r *FailoverIpReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		foip.Status.CandidateSince = nil
 		foip.Status.CandidateFailureCount = 0
 		foip.Status.CandidateRecoveryCount = 0
+		// After a committed transition the source is the target itself. There
+		// is no other owner to hand off from or roll back to, and the handoff
+		// phases require source != target.
+		if foip.Status.SourceNode == foip.Status.TargetNode {
+			foip.Status.SourceNode = ""
+		}
 		if foip.Status.CandidateReason == "" {
 			foip.Status.CandidateReason = "current target retained"
 		}

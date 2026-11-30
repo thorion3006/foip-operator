@@ -22,6 +22,15 @@ Bug-fix release for v1.2.0. No API or values changes; upgrade in place.
   `unexpected persisted phase "Selecting"`. The same fix applies to adopting
   the provider's current owner on first reconcile and to canceling a
   stabilization because the current owner recovered.
+- **Failover after a completed transition.** Committing records the target
+  as the new source, so `sourceNode == targetNode` after every success. v1.2.0
+  rejected that equality in every phase except Committing, CleaningStaleOwners,
+  Succeeded and Idle. So the next failover (`Succeeded -> Selecting`) was
+  blocked with `InvalidStatus` (`source and target node are identical`), as
+  was a cleanup-timeout `Degraded`, which no manual retry could fix. The check
+  now applies only to the handoff phases (`PreparingTarget` through
+  `VerifyingTraffic`). A retry that keeps the current target clears the
+  duplicate source.
 - **Probe-gate errors are visible.** The post-route probe-gate error is logged
   and written to `status.lastError` next to the recovery outcome, for every
   recovery policy. Under `CommitDegraded` it is also kept in the `Degraded`
