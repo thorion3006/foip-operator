@@ -14,7 +14,7 @@ This repository is an operator for netcup failover IPs. Contributions are most u
 ## Before You Open a PR
 
 - Read the README and the release notes for the current version
-- Check whether the change affects both controller binaries
+- Check whether the change affects both binaries (controller and agent) and the Helm chart
 - Prefer small, reviewable commits
 - Include tests when behavior changes
 - Check the recommended label names in [.github/labels.md](.github/labels.md) if you are adding or updating issue workflow labels
@@ -28,6 +28,8 @@ make manifests
 make generate
 make lint
 make test
+make helm-lint
+make release-readiness
 make test-e2e
 ```
 

@@ -1,5 +1,53 @@
 # Changelog
 
+## v2.0.0 - unreleased
+
+A rewrite based on running v1 in production. See [ARCHITECTURE.md](ARCHITECTURE.md)
+for the design and [MIGRATION.md](MIGRATION.md) for the upgrade, which has no outage.
+
+### Breaking
+
+- New API `foip.noshoes.xyz/v2`: cluster-scoped `FailoverAddress` and `FailoverNode` replace
+  `FailoverIp` and `FailoverProbe`. Probes are inline.
+- Helm is the only install path. The Kustomize install (`config/default`) is gone.
+- Binaries are `/controller` and `/agent` (were `/foip` and `/node-interface`).
+- Chart values are restructured (`failoverAddresses`, `agent`, `metrics`).
+
+### Added
+
+- **Continuous owner health.** Every eligible node is checked every 5s with hysteresis: node
+  Ready and not cordoned, a live agent, a ready **local** endpoint of each bound Service, the
+  Service's `healthCheckNodePort`, and node probes. v1 checked health only during a
+  transition, so an owner left with no gateway endpoint kept the IP (a production outage of
+  about 2h). Targets are ranked by local endpoints. A node with none is never a target.
+- **LoadBalancer implementation** for `loadBalancerClass: foip.noshoes.xyz/netcup`
+  (`status.loadBalancer`). Services of any other class can be followed through
+  `spec.services`. No dependency on a specific gateway, mesh or CNI.
+- **Traffic probes** through the failover address gate each move and drive the
+  `PublicPathHealthy` condition and `foip_public_probe_success`.
+- **Route budget** that matches netcup's limits (10 per 5 min, 20 per hour), persisted, with
+  `Retry-After` handling, the `RouteBudgetAvailable` condition and
+  `foip_route_budget_remaining`.
+- **IPv6**: an address inside a routed netcup /64, added as /128 without DAD.
+- **Finalizer**: deleting a `FailoverAddress` releases the address on every node and clears
+  bound Services.
+- **Out-of-band routes are adopted** (event `ExternalRouteAdopted`). `spec.paused` follows the
+  provider for manual control.
+- Metrics `foip_owner_local_endpoints`, `foip_node_healthy`, `foip_failover_blocked_total`,
+  `foip_provider_token_last_success_timestamp_seconds`, and others. An opt-in `PrometheusRule` with
+  the matching alerts, and an optional `ServiceMonitor` and `NetworkPolicy`.
+- `EndpointCoverage` condition: warns when an eligible node cannot take over.
+- Tests: a table-tested decision engine, envtest integration tests, a server-side chart
+  dry-run, and a kind e2e test with a fake netcup API that enforces the real rate limits.
+- The chart is signed with cosign.
+
+### Fixed (compared with v1)
+
+- The agent runs as uid 0 with only `NET_ADMIN`. As non-root, v1 could not add the address.
+- OTLP settings render correctly in the chart.
+- The agent never removes addresses on shutdown, so upgrades and drains keep traffic.
+
+
 ## v1.2.1 - 2026-11-30
 
 Bug-fix release for v1.2.0. No API or values changes; upgrade in place.

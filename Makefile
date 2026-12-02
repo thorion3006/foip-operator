@@ -33,8 +33,8 @@ help: ## Display this help.
 ##@ Development
 
 .PHONY: manifests
-manifests: controller-gen ## Generate WebhookConfiguration, ClusterRole and CustomResourceDefinition objects.
-	"$(CONTROLLER_GEN)" rbac:roleName=manager-role crd webhook paths="./..." output:rbac:artifacts:config=config/rbac output:crd:artifacts:config=config/crd/bases
+manifests: controller-gen ## Generate CRDs (config/crd/bases, linked into the chart) and the reference ClusterRole.
+	"$(CONTROLLER_GEN)" rbac:roleName=manager-role crd paths="./..." output:rbac:artifacts:config=config/rbac output:crd:artifacts:config=config/crd/bases
 
 .PHONY: generate
 generate: controller-gen ## Generate code containing DeepCopy, DeepCopyInto, and DeepCopyObject method implementations.
@@ -59,13 +59,13 @@ KIND_PROVIDER ?= $(if $(filter rootless-podman podman,$(CONTAINER_TOOL)),podman,
 .PHONY: setup-test-e2e
 setup-test-e2e: ## Set up a Kind cluster for e2e tests if it does not exist
 	@command -v $(KIND) >/dev/null 2>&1 || { echo "Kind is not installed. Please install Kind manually."; exit 1; }
-	@case "$$(KIND_EXPERIMENTAL_PROVIDER=$(KIND_PROVIDER) $(KIND) get clusters)" in *"$(KIND_CLUSTER)"*) echo "Kind cluster '$(KIND_CLUSTER)' already exists. Skipping creation." ;; *) echo "Creating Kind cluster '$(KIND_CLUSTER)' with $(KIND_PROVIDER)..."; KIND_EXPERIMENTAL_PROVIDER=$(KIND_PROVIDER) $(KIND) create cluster --name $(KIND_CLUSTER) ;; esac
+	@case "$$(KIND_EXPERIMENTAL_PROVIDER=$(KIND_PROVIDER) $(KIND) get clusters)" in *"$(KIND_CLUSTER)"*) echo "Kind cluster '$(KIND_CLUSTER)' already exists. Skipping creation." ;; *) echo "Creating Kind cluster '$(KIND_CLUSTER)' with $(KIND_PROVIDER)..."; KIND_EXPERIMENTAL_PROVIDER=$(KIND_PROVIDER) $(KIND) create cluster --name $(KIND_CLUSTER) --config test/e2e/kind.yaml ;; esac
 
 .PHONY: test-e2e
 test-e2e: setup-test-e2e manifests generate fmt vet ## Run the e2e tests.
 	trap '$(MAKE) cleanup-test-e2e' EXIT; \
 	CONTAINER_TOOL=$(CONTAINER_TOOL) KIND=$(KIND) KIND_CLUSTER=$(KIND_CLUSTER) KIND_EXPERIMENTAL_PROVIDER=$(KIND_PROVIDER) \
-	go test -tags=e2e ./test/e2e/ -v -ginkgo.v
+	go test -tags=e2e ./test/e2e/ -v -count=1 -timeout 30m
 
 .PHONY: cleanup-test-e2e
 cleanup-test-e2e: ## Tear down the Kind cluster used for e2e tests
@@ -122,18 +122,15 @@ bump-version: ## Set NEW_VERSION=... and synchronize versioned files.
 ##@ Build
 
 .PHONY: build
-build: manifests generate fmt vet ## Build foip and node-interface binaries.
-	go build -o bin/foip ./cmd/foip/
-	go build -o bin/node-interface ./cmd/node-interface/
+build: manifests generate fmt vet ## Build the controller, agent and helper binaries.
+	go build -o bin/controller ./cmd/controller/
+	go build -o bin/agent ./cmd/agent/
 	go build -o bin/netcup-auth ./cmd/netcup-auth/
+	go build -o bin/fake-netcup ./cmd/fake-netcup/
 
-.PHONY: run-foip
-run-foip: manifests generate fmt vet ## Run the foip controller from your host (no leader election).
-	go run ./cmd/foip/ --leader-elect=false
-
-.PHONY: run-node-interface
-run-node-interface: manifests generate fmt vet ## Run the node-interface controller from your host.
-	go run ./cmd/node-interface/
+.PHONY: run
+run: manifests generate fmt vet ## Run the controller from your host against the current kubeconfig (no leader election).
+	POD_NAMESPACE=$${POD_NAMESPACE:-foip-system} go run ./cmd/controller/ --leader-elect=false --metrics-bind-address=0
 
 .PHONY: docker-build
 docker-build: ## Build docker image with the manager.
@@ -144,7 +141,7 @@ docker-build: ## Build docker image with the manager.
 		-t ${IMG} .
 
 .PHONY: docker-build-e2e
-docker-build-e2e: ## Build the manager image with the deterministic E2E fake provider.
+docker-build-e2e: ## Build the image with the fake netcup API for e2e tests.
 	$(PODMAN_ENV_PREFIX) $(CONTAINER_TOOL) build --target e2e $(PODMAN_TIMESTAMP_FLAG) \
 		--build-arg VERSION=$(GIT_VERSION) \
 		--build-arg VCS_REF=$(VCS_REF) \
@@ -175,34 +172,20 @@ docker-buildx: ## Build and push docker image for the manager for cross-platform
 	- $(PODMAN_ENV_PREFIX) $(CONTAINER_TOOL) buildx rm foip-operator-builder
 	rm Dockerfile.cross
 
-.PHONY: build-installer
-build-installer: manifests generate kustomize ## Generate a consolidated YAML with CRDs and deployment.
-	mkdir -p dist
-	cd config/manager && "$(KUSTOMIZE)" edit set image controller=${IMG}
-	"$(KUSTOMIZE)" build config/default > dist/install.yaml
+##@ Deployment (Helm is the only install path)
 
-##@ Deployment
-
-ifndef ignore-not-found
-  ignore-not-found = false
-endif
-
-.PHONY: install
-install: manifests kustomize ## Install CRDs into the K8s cluster specified in ~/.kube/config.
-	@out="$$( "$(KUSTOMIZE)" build config/crd 2>/dev/null || true )"; if [ -n "$$out" ]; then echo "$$out" | "$(KUBECTL)" apply -f -; else echo "No CRDs to install; skipping."; fi
-
-.PHONY: uninstall
-uninstall: manifests kustomize ## Uninstall CRDs from the K8s cluster specified in ~/.kube/config.
-	@out="$$( "$(KUSTOMIZE)" build config/crd 2>/dev/null || true )"; if [ -n "$$out" ]; then echo "$$out" | "$(KUBECTL)" delete --ignore-not-found=$(ignore-not-found) -f -; else echo "No CRDs to delete; skipping."; fi
+NAMESPACE ?= foip-system
+HELM_VALUES ?=
 
 .PHONY: deploy
-deploy: manifests kustomize ## Deploy controller to the K8s cluster specified in ~/.kube/config.
-	cd config/manager && "$(KUSTOMIZE)" edit set image controller=${IMG}
-	"$(KUSTOMIZE)" build config/default | "$(KUBECTL)" apply -f -
+deploy: manifests ## helm upgrade --install into the current kubeconfig with IMG.
+	$(HELM) upgrade --install foip-operator charts/foip-operator -n $(NAMESPACE) --create-namespace \
+		--set image.repository=$${IMG%:*} --set image.tag=$${IMG##*:} $(if $(HELM_VALUES),-f $(HELM_VALUES))
 
 .PHONY: undeploy
-undeploy: kustomize ## Undeploy controller from the K8s cluster specified in ~/.kube/config.
-	"$(KUSTOMIZE)" build config/default | "$(KUBECTL)" delete --ignore-not-found=$(ignore-not-found) -f -
+undeploy: ## Uninstall the release (delete FailoverAddresses first so agents release the addresses).
+	$(KUBECTL) delete failoveraddresses.foip.noshoes.xyz --all --wait=true --ignore-not-found
+	$(HELM) uninstall foip-operator -n $(NAMESPACE)
 
 ##@ Dependencies
 
@@ -216,22 +199,15 @@ $(LOCALBIN):
 
 KUBECTL ?= kubectl
 KIND ?= kind
-KUSTOMIZE ?= $(LOCALBIN)/kustomize
 CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
 ENVTEST ?= $(LOCALBIN)/setup-envtest
 GOLANGCI_LINT = $(LOCALBIN)/golangci-lint
 
-KUSTOMIZE_VERSION ?= v5.8.3
 CONTROLLER_TOOLS_VERSION ?= v0.20.1
 ENVTEST_VERSION ?= $(shell v='$(call gomodver,sigs.k8s.io/controller-runtime)'; [ -n "$$v" ] || { echo "Set ENVTEST_VERSION manually" >&2; exit 1; }; printf '%s\n' "$$v" | sed -E 's/^v?([0-9]+)\.([0-9]+).*/release-\1.\2/')
 ENVTEST_K8S_VERSION ?= $(shell v='$(call gomodver,k8s.io/api)'; [ -n "$$v" ] || { echo "Set ENVTEST_K8S_VERSION manually" >&2; exit 1; }; printf '%s\n' "$$v" | sed -E 's/^v?[0-9]+\.([0-9]+).*/1.\1/')
 GOLANGCI_LINT_VERSION ?= v2.15.0
 GO_TOOLCHAIN_VERSION ?= $(shell go env GOVERSION 2>/dev/null || go version | awk '{print $$3}')
-
-.PHONY: kustomize
-kustomize: $(KUSTOMIZE)
-$(KUSTOMIZE): $(LOCALBIN)
-	$(call go-install-tool,$(KUSTOMIZE),sigs.k8s.io/kustomize/kustomize/v5,$(KUSTOMIZE_VERSION))
 
 .PHONY: controller-gen
 controller-gen: $(CONTROLLER_GEN)

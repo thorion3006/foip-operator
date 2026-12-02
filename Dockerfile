@@ -1,59 +1,46 @@
-# Build both controller binaries
+# One image, two binaries: /controller (Deployment) and /agent (DaemonSet).
 FROM docker.io/library/golang:1.27 AS builder
 ARG TARGETOS
 ARG TARGETARCH
-ARG VERSION=unknown
+ARG VERSION=dev
 ARG VCS_REF=unknown
 ARG BUILD_DATE=unknown
 
 WORKDIR /workspace
-COPY go.mod go.mod
-COPY go.sum go.sum
+COPY go.mod go.sum ./
 RUN go mod download
+COPY api/ api/
+COPY cmd/ cmd/
+COPY internal/ internal/
 
-COPY . .
-
-RUN --mount=type=cache,target=/go/pkg/mod \
-	--mount=type=cache,target=/root/.cache/go-build \
-	CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
-	go build -trimpath -ldflags="-s -w" -o foip ./cmd/foip/
-RUN --mount=type=cache,target=/go/pkg/mod \
-	--mount=type=cache,target=/root/.cache/go-build \
-	CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
-	go build -trimpath -ldflags="-s -w" -o node-interface ./cmd/node-interface/
+ENV CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH}
+RUN --mount=type=cache,target=/root/.cache/go-build \
+	go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o controller ./cmd/controller && \
+	go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o agent ./cmd/agent
 
 FROM builder AS e2e-builder
-RUN --mount=type=cache,target=/go/pkg/mod \
-	--mount=type=cache,target=/root/.cache/go-build \
-	CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
-	go build -tags=e2e -trimpath -ldflags="-s -w" -o fake-provider ./cmd/fake-provider/
+RUN --mount=type=cache,target=/root/.cache/go-build \
+	go build -trimpath -ldflags="-s -w" -o fake-netcup ./cmd/fake-netcup
 
-# Minimal runtime image with both binaries.
-# The Deployment runs /foip; the DaemonSet runs /node-interface (set via pod spec command).
 FROM scratch AS runtime
-ARG VERSION=unknown
+ARG VERSION=dev
 ARG VCS_REF=unknown
 ARG BUILD_DATE=unknown
-LABEL org.opencontainers.image.source="https://github.com/thorion3006/foip-operator"
-LABEL org.opencontainers.image.url="https://github.com/thorion3006/foip-operator"
-LABEL org.opencontainers.image.documentation="https://github.com/thorion3006/foip-operator#readme"
-LABEL org.opencontainers.image.title="foip-operator"
-LABEL org.opencontainers.image.description="Netcup failover IP operator"
-LABEL org.opencontainers.image.vendor="thorion3006"
-LABEL org.opencontainers.image.authors="Sajeev Ramasamy <thorion3006@gmail.com>"
-LABEL org.opencontainers.image.version="${VERSION}"
-LABEL org.opencontainers.image.revision="${VCS_REF}"
-LABEL org.opencontainers.image.created="${BUILD_DATE}"
-LABEL org.opencontainers.image.licenses="Apache-2.0"
-WORKDIR /
-COPY --from=builder /workspace/foip           /foip
-COPY --from=builder /workspace/node-interface /node-interface
+LABEL org.opencontainers.image.source="https://github.com/thorion3006/foip-operator" \
+      org.opencontainers.image.title="foip-operator" \
+      org.opencontainers.image.description="Keeps a netcup failover IP on a node that can serve it" \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${VCS_REF}" \
+      org.opencontainers.image.created="${BUILD_DATE}"
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=builder /workspace/controller /controller
+COPY --from=builder /workspace/agent /agent
 USER 65532:65532
+ENTRYPOINT ["/controller"]
 
-# The E2E-only target adds a deterministic fake provider without putting it in
-# the production image selected by a normal docker build.
+# E2E-only image: adds the fake netcup API.
 FROM runtime AS e2e
-COPY --from=e2e-builder /workspace/fake-provider /fake-provider
+COPY --from=e2e-builder /workspace/fake-netcup /fake-netcup
 
 FROM runtime AS production

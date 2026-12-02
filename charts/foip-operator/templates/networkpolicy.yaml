@@ -1,0 +1,23 @@
+{{- if .Values.networkPolicy.enabled }}
+# Ingress to the controller: metrics from labelled namespaces, health probes from the node.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "foip.fullname" . }}-controller
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "foip.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "foip.selector" (dict "root" . "component" "controller") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - port: 8081
+    {{- if .Values.metrics.enabled }}
+    - from:
+        - namespaceSelector:
+            matchLabels: {{- toYaml .Values.networkPolicy.metricsNamespaceSelector | nindent 14 }}
+      ports:
+        - port: 8443
+    {{- end }}
+{{- end }}

@@ -1,0 +1,81 @@
+# Fake netcup API and a backend behind a foip LoadBalancer Service.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fake-netcup
+  namespace: foip-system
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: fake-netcup}
+  template:
+    metadata:
+      labels: {app: fake-netcup}
+    spec:
+      containers:
+        - name: fake-netcup
+          image: __IMAGE__
+          command: ["/fake-netcup"]
+          env:
+            - {name: FAKE_ADDRESSES, value: "__ADDRESSES__"}
+            - {name: FAKE_ROUTE_DELAY, value: "2s"}
+          ports: [{containerPort: 8080}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fake-netcup
+  namespace: foip-system
+spec:
+  selector: {app: fake-netcup}
+  ports: [{port: 8080}]
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: netcup-scp
+  namespace: foip-system
+stringData:
+  userId: "1"
+  refreshToken: fake
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: e2e-gateway
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+  namespace: e2e-gateway
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: gateway}
+  template:
+    metadata:
+      labels: {app: gateway}
+    spec:
+      nodeSelector: {kubernetes.io/hostname: __GATEWAY_NODE__}
+      containers:
+        - name: gateway
+          image: registry.k8s.io/e2e-test-images/agnhost:2.53
+          args: ["netexec", "--http-port=8080"]
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8080}
+            periodSeconds: 2
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway
+  namespace: e2e-gateway
+  annotations:
+    foip.noshoes.xyz/address: public
+spec:
+  type: LoadBalancer
+  loadBalancerClass: foip.noshoes.xyz/netcup
+  externalTrafficPolicy: Local
+  selector: {app: gateway}
+  ports: [{name: http, port: 80, targetPort: 8080}]

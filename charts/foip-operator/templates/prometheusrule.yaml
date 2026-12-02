@@ -1,0 +1,58 @@
+{{- if .Values.metrics.prometheusRule.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "foip.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "foip.labels" . | nindent 4 }}
+    {{- with .Values.metrics.prometheusRule.labels }}{{ toYaml . | nindent 4 }}{{ end }}
+spec:
+  groups:
+    - name: foip-operator
+      rules:
+        - alert: FoipOwnerHasNoLocalEndpoints
+          expr: foip_owner_local_endpoints == 0
+          for: 2m
+          labels: {severity: critical}
+          annotations:
+            summary: "Failover address {{`{{ $labels.failoveraddress }}`}}: the owner has no ready local endpoint"
+            description: "Traffic to the address is refused. Failover should have moved it; check foip_failover_blocked_total and the FailoverAddress events."
+        - alert: FoipPublicPathDown
+          expr: foip_public_probe_success == 0
+          for: 2m
+          labels: {severity: critical}
+          annotations:
+            summary: "Failover address {{`{{ $labels.failoveraddress }}`}}: traffic probes through the address fail"
+        - alert: FoipFailoverBlocked
+          expr: increase(foip_failover_blocked_total[10m]) > 0
+          for: 5m
+          labels: {severity: warning}
+          annotations:
+            summary: "Failover address {{`{{ $labels.failoveraddress }}`}}: a needed failover is blocked ({{`{{ $labels.reason }}`}})"
+        - alert: FoipNoOwner
+          expr: absent(foip_owner_info == 1) and on() count(foip_route_budget_remaining) > 0
+          for: 5m
+          labels: {severity: critical}
+          annotations:
+            summary: "A failover address has no owner"
+        - alert: FoipNodeUnhealthy
+          expr: foip_node_healthy == 0
+          for: 15m
+          labels: {severity: warning}
+          annotations:
+            summary: "Node {{`{{ $labels.node }}`}} cannot take over {{`{{ $labels.failoveraddress }}`}}; see status.nodes[].reason"
+        - alert: FoipProviderTokenStale
+          expr: time() - foip_provider_token_last_success_timestamp_seconds > 3600
+          for: 10m
+          labels: {severity: critical}
+          annotations:
+            summary: "netcup token refresh for Secret {{`{{ $labels.secret }}`}} has failed for over 1h"
+            description: "The refresh token dies after 30 days unused or when revoked. Run netcup-auth and replace the Secret."
+        - alert: FoipProviderErrors
+          expr: sum by (operation) (rate(foip_provider_requests_total{result!="ok"}[10m])) > 0
+          for: 15m
+          labels: {severity: warning}
+          annotations:
+            summary: "netcup API {{`{{ $labels.operation }}`}} requests are failing"
+{{- end }}

@@ -1,8 +1,9 @@
 apiVersion: v2
 name: foip-operator
-description: Assign a netcup failover IP to healthy nodes automatically.
+description: Keep a netcup failover IP on a node that can serve it, for any gateway or ingress exposed through a Service.
 type: application
-version: 1.2.1
-appVersion: 1.2.1
+version: 2.0.0
+appVersion: 2.0.0
+kubeVersion: ">=1.30.0-0"
 annotations:
   org.opencontainers.image.source: "https://github.com/thorion3006/foip-operator"

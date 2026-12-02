@@ -1,0 +1,7 @@
+# Node health only: the address stays on a Ready node with a live agent.
+failoverAddresses:
+  - name: public
+    address: 192.0.2.10
+    provider:
+      netcup:
+        credentialsSecret: netcup-scp

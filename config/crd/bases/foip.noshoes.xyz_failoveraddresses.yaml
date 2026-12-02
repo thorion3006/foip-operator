@@ -1,0 +1,625 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.20.1
+  name: failoveraddresses.foip.noshoes.xyz
+spec:
+  group: foip.noshoes.xyz
+  names:
+    kind: FailoverAddress
+    listKind: FailoverAddressList
+    plural: failoveraddresses
+    shortNames:
+    - fa
+    - foip
+    singular: failoveraddress
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.address
+      name: Address
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.owner
+      name: Owner
+      type: string
+    - jsonPath: .status.conditions[?(@.type=='PublicPathHealthy')].status
+      name: Public
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v2
+    schema:
+      openAPIV3Schema:
+        description: FailoverAddress keeps a netcup failover IP on a node that can
+          serve it.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: FailoverAddressSpec defines a netcup failover address.
+            properties:
+              address:
+                description: |-
+                  Address is the IPv4 failover address, or the IPv6 address (inside the routed
+                  netcup /64) to assign on the owner.
+                maxLength: 45
+                type: string
+                x-kubernetes-validations:
+                - message: must be an IPv4 or IPv6 address
+                  rule: isIP(self)
+                - message: address is immutable
+                  rule: self == oldSelf
+              health:
+                description: HealthSpec configures continuous per-node health evaluation.
+                properties:
+                  failureThreshold:
+                    default: 6
+                    description: |-
+                      FailureThreshold consecutive failed checks mark a node Failed. With the
+                      default interval this is a 30s stabilization window.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  intervalSeconds:
+                    default: 5
+                    description: IntervalSeconds between health checks of each node.
+                    format: int32
+                    maximum: 300
+                    minimum: 1
+                    type: integer
+                  nodeAddressType:
+                    default: InternalIP
+                    description: NodeAddressType is the Node address that node probes
+                      dial.
+                    enum:
+                    - InternalIP
+                    - ExternalIP
+                    type: string
+                  nodeProbes:
+                    description: NodeProbes run against every eligible node.
+                    items:
+                      description: Probe is a single health check. Node probes dial
+                        the node IP; traffic probes dial the failover address.
+                      properties:
+                        http:
+                          description: HTTPProbe performs an HTTP(S) GET.
+                          properties:
+                            expectedStatusMax:
+                              format: int32
+                              maximum: 599
+                              minimum: 100
+                              type: integer
+                            expectedStatusMin:
+                              description: ExpectedStatusMin and ExpectedStatusMax
+                                bound the accepted status codes (default 200-399).
+                              format: int32
+                              maximum: 599
+                              minimum: 100
+                              type: integer
+                            host:
+                              description: Host sets the Host header. For HTTPS it
+                                is also the SNI and verified name unless ServerName
+                                is set.
+                              type: string
+                            insecureSkipVerify:
+                              type: boolean
+                            path:
+                              default: /
+                              type: string
+                            port:
+                              format: int32
+                              maximum: 65535
+                              minimum: 1
+                              type: integer
+                            scheme:
+                              default: HTTP
+                              enum:
+                              - HTTP
+                              - HTTPS
+                              type: string
+                            serverName:
+                              description: ServerName overrides the TLS SNI and the
+                                verified certificate name.
+                              type: string
+                          required:
+                          - port
+                          type: object
+                        name:
+                          maxLength: 63
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                          type: string
+                        tcp:
+                          description: TCPProbe opens a TCP connection.
+                          properties:
+                            port:
+                              format: int32
+                              maximum: 65535
+                              minimum: 1
+                              type: integer
+                          required:
+                          - port
+                          type: object
+                        timeoutSeconds:
+                          default: 3
+                          format: int32
+                          maximum: 30
+                          minimum: 1
+                          type: integer
+                      required:
+                      - name
+                      type: object
+                      x-kubernetes-validations:
+                      - message: exactly one of http or tcp must be set
+                        rule: has(self.http) != has(self.tcp)
+                    maxItems: 16
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                  serviceHealthCheck:
+                    default: true
+                    description: |-
+                      ServiceHealthCheck probes the healthCheckNodePort of every bound Service with
+                      externalTrafficPolicy Local on each node.
+                    type: boolean
+                  successThreshold:
+                    default: 3
+                    description: SuccessThreshold consecutive passed checks mark a
+                      node Healthy.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                type: object
+              nodeSelector:
+                description: |-
+                  NodeSelector further restricts eligible nodes. Nodes always need the
+                  foip.noshoes.xyz/server-id annotation.
+                properties:
+                  matchExpressions:
+                    description: matchExpressions is a list of label selector requirements.
+                      The requirements are ANDed.
+                    items:
+                      description: |-
+                        A label selector requirement is a selector that contains values, a key, and an operator that
+                        relates the key and values.
+                      properties:
+                        key:
+                          description: key is the label key that the selector applies
+                            to.
+                          type: string
+                        operator:
+                          description: |-
+                            operator represents a key's relationship to a set of values.
+                            Valid operators are In, NotIn, Exists and DoesNotExist.
+                          type: string
+                        values:
+                          description: |-
+                            values is an array of string values. If the operator is In or NotIn,
+                            the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                            the values array must be empty. This array is replaced during a strategic
+                            merge patch.
+                          items:
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: atomic
+                      required:
+                      - key
+                      - operator
+                      type: object
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  matchLabels:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                      map is equivalent to an element of matchExpressions, whose key field is "key", the
+                      operator is "In", and the values array contains only "value". The requirements are ANDed.
+                    type: object
+                type: object
+                x-kubernetes-map-type: atomic
+              paused:
+                description: |-
+                  Paused stops all routing. The address follows the provider's current owner,
+                  so manual routes (for example from the SCP UI) take effect.
+                type: boolean
+              postRouteFailurePolicy:
+                default: HoldDualOwnership
+                description: PostRouteFailurePolicy applies when traffic probes keep
+                  failing after a route.
+                enum:
+                - HoldDualOwnership
+                - Rollback
+                - Accept
+                type: string
+              provider:
+                description: Provider routes the address to a server.
+                properties:
+                  maxRoutesPer5Min:
+                    default: 8
+                    description: MaxRoutesPer5Min caps route requests in any 5 minute
+                      window. netcup allows 10 per account.
+                    format: int32
+                    maximum: 10
+                    minimum: 1
+                    type: integer
+                  maxRoutesPerHour:
+                    default: 16
+                    description: MaxRoutesPerHour caps route requests in any 60 minute
+                      window. netcup allows 20 per account.
+                    format: int32
+                    maximum: 20
+                    minimum: 1
+                    type: integer
+                  minRouteIntervalSeconds:
+                    default: 30
+                    description: MinRouteIntervalSeconds is the minimum time between
+                      two route requests for this address.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  netcup:
+                    description: NetcupProvider configures the netcup SCP REST API.
+                    properties:
+                      credentialsSecret:
+                        description: |-
+                          CredentialsSecret names a Secret in the operator namespace with the keys
+                          userId and refreshToken (see cmd/netcup-auth).
+                        minLength: 1
+                        type: string
+                    required:
+                    - credentialsSecret
+                    type: object
+                  routeTimeoutSeconds:
+                    default: 180
+                    description: RouteTimeoutSeconds bounds how long a route may take
+                      to show up at the provider.
+                    format: int32
+                    minimum: 30
+                    type: integer
+                  syncSeconds:
+                    default: 60
+                    description: SyncSeconds is how often the provider owner is re-read
+                      in steady state.
+                    format: int32
+                    minimum: 10
+                    type: integer
+                required:
+                - netcup
+                type: object
+              releaseDelaySeconds:
+                default: 30
+                description: ReleaseDelaySeconds keeps the address on the previous
+                  owner after a route, to drain.
+                format: int32
+                minimum: 0
+                type: integer
+              services:
+                description: |-
+                  Services must have a ready endpoint on the owner. Services with the
+                  foip.noshoes.xyz/netcup loadBalancerClass bound to this address are added automatically.
+                items:
+                  description: ServiceReference names a Service.
+                  properties:
+                    name:
+                      minLength: 1
+                      type: string
+                    namespace:
+                      minLength: 1
+                      type: string
+                  required:
+                  - name
+                  - namespace
+                  type: object
+                maxItems: 16
+                type: array
+              trafficProbes:
+                description: |-
+                  TrafficProbes dial the failover address. They gate the end of a transition and
+                  drive the PublicPathHealthy condition.
+                items:
+                  description: Probe is a single health check. Node probes dial the
+                    node IP; traffic probes dial the failover address.
+                  properties:
+                    http:
+                      description: HTTPProbe performs an HTTP(S) GET.
+                      properties:
+                        expectedStatusMax:
+                          format: int32
+                          maximum: 599
+                          minimum: 100
+                          type: integer
+                        expectedStatusMin:
+                          description: ExpectedStatusMin and ExpectedStatusMax bound
+                            the accepted status codes (default 200-399).
+                          format: int32
+                          maximum: 599
+                          minimum: 100
+                          type: integer
+                        host:
+                          description: Host sets the Host header. For HTTPS it is
+                            also the SNI and verified name unless ServerName is set.
+                          type: string
+                        insecureSkipVerify:
+                          type: boolean
+                        path:
+                          default: /
+                          type: string
+                        port:
+                          format: int32
+                          maximum: 65535
+                          minimum: 1
+                          type: integer
+                        scheme:
+                          default: HTTP
+                          enum:
+                          - HTTP
+                          - HTTPS
+                          type: string
+                        serverName:
+                          description: ServerName overrides the TLS SNI and the verified
+                            certificate name.
+                          type: string
+                      required:
+                      - port
+                      type: object
+                    name:
+                      maxLength: 63
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    tcp:
+                      description: TCPProbe opens a TCP connection.
+                      properties:
+                        port:
+                          format: int32
+                          maximum: 65535
+                          minimum: 1
+                          type: integer
+                      required:
+                      - port
+                      type: object
+                    timeoutSeconds:
+                      default: 3
+                      format: int32
+                      maximum: 30
+                      minimum: 1
+                      type: integer
+                  required:
+                  - name
+                  type: object
+                  x-kubernetes-validations:
+                  - message: exactly one of http or tcp must be set
+                    rule: has(self.http) != has(self.tcp)
+                maxItems: 8
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              verifyTimeoutSeconds:
+                default: 60
+                description: VerifyTimeoutSeconds bounds post-route traffic verification.
+                format: int32
+                minimum: 5
+                type: integer
+            required:
+            - address
+            - provider
+            type: object
+          status:
+            description: FailoverAddressStatus is the observed state of a FailoverAddress.
+            properties:
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              holders:
+                description: Holders are the nodes whose agents must hold the address.
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: set
+              lastProviderSync:
+                description: LastProviderSync is when the provider was last read successfully.
+                format: date-time
+                type: string
+              nextRouteAllowedAt:
+                description: NextRouteAllowedAt is set by provider rate limiting.
+                format: date-time
+                type: string
+              nodes:
+                items:
+                  description: NodeHealth summarizes one eligible node.
+                  properties:
+                    holding:
+                      description: Holding is true when the node's agent reports holding
+                        the address.
+                      type: boolean
+                    localEndpoints:
+                      description: LocalEndpoints is the number of ready endpoints
+                        of bound Services on this node.
+                      format: int32
+                      type: integer
+                    name:
+                      type: string
+                    reason:
+                      description: Reason is the first failing check, if any.
+                      type: string
+                    serverID:
+                      format: int64
+                      type: integer
+                    verdict:
+                      description: Verdict is Healthy, Failed or Unknown (not enough
+                        checks yet).
+                      type: string
+                  required:
+                  - holding
+                  - localEndpoints
+                  - name
+                  - serverID
+                  - verdict
+                  type: object
+                type: array
+              observedGeneration:
+                format: int64
+                type: integer
+              owner:
+                description: Owner is the node the provider routes the address to.
+                type: string
+              phase:
+                description: Phase is the summarized state of a FailoverAddress.
+                enum:
+                - Pending
+                - Ready
+                - Preparing
+                - Routing
+                - Verifying
+                - Degraded
+                - Paused
+                type: string
+              providerID:
+                description: ProviderID is the provider's ID for this failover address.
+                format: int64
+                type: integer
+              providerServerID:
+                description: ProviderServerID is the server the provider last reported.
+                format: int64
+                type: integer
+              releaseAt:
+                description: ReleaseAt is when holders other than the owner are released.
+                format: date-time
+                type: string
+              routeHistory:
+                description: RouteHistory holds the route attempts of the last hour,
+                  for the rate budget.
+                items:
+                  format: date-time
+                  type: string
+                maxItems: 64
+                type: array
+              services:
+                description: Services bound to this address.
+                items:
+                  type: string
+                type: array
+              transition:
+                description: Transition is an in-flight move of the address.
+                properties:
+                  from:
+                    description: From is the owner when the transition started (may
+                      be empty).
+                    type: string
+                  id:
+                    description: ID is unique per transition and shows up in events,
+                      logs and traces.
+                    type: string
+                  reason:
+                    description: Reason is a short CamelCase cause, for example OwnerFailed
+                      or Rollback.
+                    type: string
+                  routeRequestedAt:
+                    description: RouteRequestedAt is set before the provider is called.
+                    format: date-time
+                    type: string
+                  routedAt:
+                    description: RoutedAt is when the provider first reported the
+                      target.
+                    format: date-time
+                    type: string
+                  startedAt:
+                    format: date-time
+                    type: string
+                  taskID:
+                    description: TaskID is the provider task that performs the route.
+                    type: string
+                  to:
+                    type: string
+                required:
+                - id
+                - reason
+                - startedAt
+                - to
+                type: object
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
