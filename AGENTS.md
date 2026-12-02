@@ -2,18 +2,38 @@
 
 ## Project Structure
 
-**Single-group layout (default):**
+**This repository (v2):**
+```
+cmd/controller/                Controller entry (leader-elected Deployment)
+cmd/agent/                     Node agent entry (DaemonSet, host network, NET_ADMIN)
+cmd/fake-netcup/               Fake netcup SCP API for e2e tests
+cmd/netcup-auth/               Device-login helper that prints the credentials Secret
+api/v2/*_types.go              CRD schemas: FailoverAddress, FailoverNode (+kubebuilder markers)
+api/v2/zz_generated.*          Auto-generated (DO NOT EDIT)
+internal/engine/               Pure failover decision engine and route budget
+internal/controller/           Reconcilers (FailoverAddress, Service) and the HealthLoop
+internal/health/               Probes and the hysteresis tracker
+internal/agent/                Netlink address management
+internal/provider/             Provider interface, netcup client, in-memory fake
+config/crd/bases/*             Generated CRDs (DO NOT EDIT; symlinked as charts/foip-operator/crds)
+config/rbac/role.yaml          Generated reference ClusterRole (DO NOT EDIT)
+config/samples/*               Example CRs (edit these)
+charts/foip-operator/          Helm chart, the only install path
+test/chart/, test/e2e/         Chart dry-run tests and kind e2e tests
+Makefile                       Build/test/deploy commands
+PROJECT                        Kubebuilder metadata (DO NOT EDIT)
+```
+
+There are no webhooks and no Kustomize overlays: validation is CEL in the CRD
+markers, and deployment goes through the Helm chart. The generic kubebuilder
+guidance below still applies when adding new APIs.
+
+**Generic kubebuilder single-group layout, for reference:**
 ```
 cmd/main.go                    Manager entry (registers controllers/webhooks)
 api/<version>/*_types.go       CRD schemas (+kubebuilder markers)
-api/<version>/zz_generated.*   Auto-generated (DO NOT EDIT)
 internal/controller/*          Reconciliation logic
 internal/webhook/*             Validation/defaulting (if present)
-config/crd/bases/*             Generated CRDs (DO NOT EDIT)
-config/rbac/role.yaml          Generated RBAC (DO NOT EDIT)
-config/samples/*               Example CRs (edit these)
-Makefile                       Build/test/deploy commands
-PROJECT                        Kubebuilder metadata Auto-generated (DO NOT EDIT)
 ```
 
 **Multi-group layout** (for projects with multiple API groups):
@@ -144,11 +164,13 @@ kubebuilder create webhook \
 ## Testing & Development
 
 ```bash
-make test              # Run unit tests (uses envtest: real K8s API + etcd)
-make run               # Run locally (uses current kubeconfig context)
+make test              # Unit, envtest and chart tests (envtest: real K8s API + etcd)
+make test-e2e          # Kind chaos e2e with the fake netcup API (run make setup-test-e2e first)
+make run               # Run the controller locally (uses current kubeconfig context)
 ```
 
-Tests use **Ginkgo + Gomega** (BDD style). Check `suite_test.go` for setup.
+Tests use the standard `testing` package (table tests, no Ginkgo). Check
+`internal/controller/suite_test.go` for the envtest harness.
 
 ## Deployment Workflow
 
@@ -156,16 +178,20 @@ Tests use **Ginkgo + Gomega** (BDD style). Check `suite_test.go` for setup.
 # 1. Regenerate manifests
 make manifests generate
 
-# 2. Build & deploy
-export IMG=<registry>/<project>:tag
+# 2. Build & deploy (Helm; HELM_VALUES=<file> for extra values)
+export IMG=<registry>/foip-operator:tag
 make docker-build docker-push IMG=$IMG  # Or: kind load docker-image $IMG --name <cluster>
 make deploy IMG=$IMG
 
 # 3. Test
-kubectl apply -k config/samples/
+kubectl apply -f config/samples/failoveraddress.yaml
 
 # 4. Debug
-kubectl logs -n <project>-system deployment/<project>-controller-manager -c manager -f
+kubectl logs -n foip-system deployment/foip-operator-controller -f
+kubectl logs -n foip-system daemonset/foip-operator-agent -f
+
+# 5. Remove (deletes FailoverAddresses first so agents release the addresses)
+make undeploy
 ```
 
 ### API Design
@@ -248,51 +274,23 @@ kubebuilder create api --group example --version v1alpha1 --kind MyApp \
 
 Generated code includes: status conditions (`metav1.Condition`), finalizers, owner references, events, idempotent reconciliation.
 
-## Distribution Options
+## Distribution
 
-### Option 1: YAML Bundle (Kustomize)
-
-```bash
-# Generate dist/install.yaml from Kustomize manifests
-make build-installer IMG=<registry>/<project>:tag
-```
-
-**Key points:**
-- The `dist/install.yaml` is generated from Kustomize manifests (CRDs, RBAC, Deployment)
-- Commit this file to your repository for easy distribution
-- Users only need `kubectl` to install (no additional tools required)
-
-**Example:** Users install with a single command:
-```bash
-kubectl apply -f https://raw.githubusercontent.com/<org>/<repo>/<tag>/dist/install.yaml
-```
-
-### Option 2: Helm Chart
+Helm is the only install path. The release workflow pushes the chart to
+`oci://ghcr.io/thorion3006/foip-operator` and signs it with cosign. There is no
+`dist/install.yaml` bundle and no Kustomize overlay.
 
 ```bash
-kubebuilder edit --plugins=helm/v2-alpha                      # Generates dist/chart/ (default)
-kubebuilder edit --plugins=helm/v2-alpha --output-dir=charts  # Generates charts/chart/
+make helm-lint
+make helm-package                                  # dist/foip-operator-<version>.tgz
+helm install foip-operator oci://ghcr.io/thorion3006/foip-operator \
+  --namespace foip-system --create-namespace --version <version> -f values.yaml
 ```
 
-**For development:**
-```bash
-make helm-deploy IMG=<registry>/<project>:<tag>          # Deploy manager via Helm
-make helm-deploy IMG=$IMG HELM_EXTRA_ARGS="--set ..."    # Deploy with custom values
-make helm-status                                         # Show release status
-make helm-uninstall                                      # Remove release
-make helm-history                                        # View release history
-make helm-rollback                                       # Rollback to previous version
-```
-
-**For end users/production:**
-```bash
-helm install my-release ./<output-dir>/chart/ --namespace <ns> --create-namespace
-```
-
-**Important:** If you add webhooks or modify manifests after initial chart generation:
-1. Backup any customizations in `<output-dir>/chart/values.yaml` and `<output-dir>/chart/manager/manager.yaml`
-2. Re-run: `kubebuilder edit --plugins=helm/v2-alpha --force` (use same `--output-dir` if customized)
-3. Manually restore your custom values from the backup
+The chart is hand-maintained (not generated by the kubebuilder helm plugin).
+Its `crds/` directory is a symlink to `config/crd/bases`, so `make manifests`
+updates both. Helm installs CRDs only on `helm install`; on upgrade, apply them
+with `kubectl apply --server-side` (see MIGRATION.md).
 
 ### Publish Container Image
 

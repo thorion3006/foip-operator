@@ -1,194 +1,196 @@
-# Architecture
+# Architecture (v2)
 
-This document describes the current `foip-operator` design: a persisted,
-restart-safe failover state machine backed by a provider controller and a
-per-node interface controller.
+foip-operator v2 keeps a netcup failover IP (IPv4 /32 or an address inside a
+routed IPv6 /64) on a node that can actually serve it, and moves it when that
+stops being true. It was rewritten from scratch after running v1 in production
+in production. The design follows from what went wrong there.
 
-## System Overview
+## Lessons from v1
 
-The operator runs as two cooperating workloads:
+| v1 behaviour | What happened in production | v2 answer |
+|---|---|---|
+| Health was checked only during a transition | A gateway rollout left the owner with 0 local endpoints. The IP stayed there for about 2h and nothing alerted | The owner is health-checked continuously. Local ready endpoints of the bound Services are a hard ownership invariant |
+| 13-phase persisted state machine with status validation | Several releases fixed states that could not be left (`Selecting`, `source == target`, cleanup timeouts) | 5 phases. Decisions are recomputed from observations on every reconcile, and only the in-flight route is persisted |
+| Probe results written to `FailoverProbe.status` | A forbidden status write counted as a failed probe, so every post-route check failed | Probe results stay in memory. Status holds a summary only |
+| Agents patched `FailoverIp.status.localOwners` | Write contention with the controller on the same object | Each agent writes only its own `FailoverNode` object |
+| Out-of-band provider changes went to `Blocked` | A manual route in the SCP always needed a second manual retry in the operator | Out-of-band routes are adopted (with an event). `spec.paused` gives full manual control |
+| Task polling every 2s, 60s cooldown | Close to the SCP limit of 10 routes per 5 min and 20 per hour | A persisted route budget (8 per 5 min, 16 per hour by default) plus a minimum interval. The task is polled at most every 10s |
+| Agent non-root with NET_ADMIN | `operation not permitted` (a non-root process gets no effective caps) | The agent runs as uid 0 with only NET_ADMIN, no privilege escalation, read-only root FS |
+| No finalizer | Deleting the CR left the /32 on the node | A finalizer releases the address on every node first |
+| Probes needed a hand-written `${targetNodeIP}:<nodePort>` | Easy to drift from the Service | `healthCheckNodePort` of bound `externalTrafficPolicy: Local` Services is probed automatically |
+| IPv4 only, Kustomize install without the agent | n/a | IPv4 and IPv6. Helm is the only install path |
 
-- a `foip` controller `Deployment`
-- a `node-interface` controller `DaemonSet`
-
-The controller owns provider routing and the transition state machine. The
-node-interface workload owns local `/32` assignment and cleanup on each node.
-`FailoverProbe` resources provide reusable, provider-neutral health checks that
-can be referenced from one or more `FailoverIp` resources.
+## Resources
 
 ```mermaid
-flowchart TD
-  U[User, Helm values, or GitOps] --> F[FailoverIp]
-  P[FailoverProbe] --> F
-  N[Kubernetes Nodes] --> C[foip controller]
-  F --> C
-  C -->|persisted phases and provider mutation| S[netcup SCP REST API]
-  C -->|select target and track ownership| N
-  N --> D[node-interface controller]
-  D -->|assign or remove local /32| I[Node network stack]
-  D -->|report local owners| F
-  C --> M[/metrics + OTLP traces/]
-  D --> M
+flowchart LR
+  FA[FailoverAddress<br/>cluster-scoped] --> C[controller<br/>Deployment, leader-elected]
+  SVC[Service type=LoadBalancer<br/>loadBalancerClass foip.noshoes.xyz/netcup] --> C
+  EPS[EndpointSlices] --> C
+  N[Nodes] --> C
+  FN[FailoverNode<br/>one per node] --> C
+  C -->|route, verify| P[netcup SCP API]
+  C -->|status.holders| FA
+  C -->|status.loadBalancer| SVC
+  FA --> A[agent<br/>DaemonSet, hostNetwork]
+  A -->|add / remove address| NIC[node NIC]
+  A -->|heartbeat, held addresses| FN
 ```
 
-## Data Model
+- **`FailoverAddress`** (cluster-scoped): one netcup failover IP. The spec holds
+  the address, the credentials Secret, node eligibility, the Services that must
+  have local endpoints on the owner, probes, the route budget and the
+  post-route failure policy. Its status holds the owner, the holders, the
+  in-flight transition, the route history and per-node health.
+- **`FailoverNode`** (cluster-scoped, named after the Node, owned by it): written
+  only by that node's agent. It reports a heartbeat, the interface it uses and the
+  addresses it currently holds.
+- **Services** with `loadBalancerClass: foip.noshoes.xyz/netcup` are bound to a
+  `FailoverAddress`, either through the `foip.noshoes.xyz/address` annotation or
+  through `spec.loadBalancerIP` (several Gateway API implementations set it from
+  `Gateway.spec.addresses`). The controller writes `status.loadBalancer.ingress`,
+  which kube-proxy, Cilium and other Service proxies program like any cloud LB IP.
+  A Service of any class can be listed in `spec.services` instead, so
+  endpoint-aware ownership also works while another LB controller (Cilium
+  LB-IPAM, MetalLB, ...) owns the Service.
 
-`FailoverIp` is the primary resource. Its spec holds:
+Nothing depends on a specific mesh, gateway or CNI. The operator reads only core
+APIs (Nodes, Services, EndpointSlices). Any gateway or ingress controller works
+when it is exposed through a Service (Envoy Gateway, Istio, Cilium Gateway,
+Traefik, ingress-nginx, HAProxy or a plain Deployment), with or without a mesh.
 
-- the failover IP
-- the netcup credential secret name
-- safety knobs such as provider cooldown, retry delay, stabilization window,
-  cleanup budget, and recovery policy
-- optional references to reusable `FailoverProbe` resources
+## Health
 
-Its status persists the transition identity and the last known state of the
-handoff:
+A background prober (leader only) evaluates every eligible node for every
+`FailoverAddress` once per `health.intervalSeconds`. A node passes a check
+when all of these hold:
 
-- `TransitionID`
-- `Phase`
-- `SourceNode`
-- `TargetNode`
-- `ProviderObservedOwner`
-- `LocalOwners`
-- `PhaseStartedAt`
-- `LastSuccessfulPhase`
-- retry, cleanup, and recovery bookkeeping
+1. The Node exists, is `Ready=True`, is not cordoned and is not being deleted.
+2. Its `FailoverNode` heartbeat is fresh (agent alive).
+3. Every bound or listed Service has at least one ready endpoint on the node
+   (EndpointSlice `nodeName`, `ready=true`).
+4. For each such Service with `externalTrafficPolicy: Local`, the node's
+   `healthCheckNodePort` answers `/healthz` with 200 (unless
+   `health.serviceHealthCheck` is false).
+5. Every `health.nodeProbes` entry passes against the node IP.
 
-`FailoverProbe` is namespaced, reusable, and optional. It supports:
+Results feed per-node counters. A node becomes **Healthy** after
+`successThreshold` consecutive passes and **Failed** after `failureThreshold`
+consecutive failures. Between the two it keeps its previous verdict
+(hysteresis). Counters live in memory: after a leader change no node has a
+verdict until enough checks ran, and nothing moves in the meantime.
 
-- `PreRoute`, `PostRoute`, and `Continuous` phases
-- `TCP`, `TLS`, `HTTP`, `HTTPS`, and `Kubernetes` executors
-- `All`, `Any`, and quorum composition
-- credential and CA bundle references without exposing secret values in status
+`trafficProbes` dial the failover address itself (with a configurable Host and
+SNI). They gate the end of a transition and run continuously to drive the
+`PublicPathHealthy` condition and `foip_public_probe_success`, so an alert fires
+even when failover is impossible (for example, no route budget left).
 
-## Controller Roles
+## Ownership decision
 
-### foip controller
+On every reconcile the controller observes the provider (cached for
+`provider.syncSeconds` in steady state, polled during a transition) and
+decides:
 
-The `foip` controller:
+- **No owner yet:** adopt the provider's current server if it maps to an eligible
+  node. Otherwise route to the best Healthy node.
+- **Provider changed out of band:** adopt the new owner if it is an eligible node
+  and emit `ExternalRouteAdopted`. A non-cluster server counts as a failed owner.
+- **Owner Failed:** pick the best Healthy node. Healthy nodes are ranked by the
+  number of local ready endpoints, then by name. A node with 0 endpoints is never
+  a target. Then start a transition.
+- **Owner Healthy, or no Verdict yet:** keep the owner. v2 never fails back to a
+  "better" node, so a working owner is never moved.
 
-- watches `FailoverIp`, `FailoverProbe`, `Node`, and `Secret` resources
-- validates persisted spec and status before resuming a transition
-- selects candidate nodes from the annotated node set
-- applies stabilization and hysteresis before any provider mutation
-- verifies provider ownership before and after routing
-- runs pre-route and post-route probes
-- applies the configured recovery policy when post-route verification fails
-- persists every material decision so a later reconcile can resume safely
-- emits Conditions, events, metrics, and traces for material state changes
+## Transition
 
-The controller uses leader election via controller-runtime, so only one replica
-drives provider mutations at a time.
+Only the in-flight transition is persisted (`status.transition`):
 
-### node-interface controller
+1. **Preparing**: `holders = [owner, target]`. The transition waits until the
+   target's agent reports that it holds the address (timeout 60s, then the target
+   is skipped for 5 min).
+2. **Routing**: the route budget is checked first. Then the attempt is recorded in
+   `status.routeHistory` **before** the PATCH, so a crash cannot lose budget
+   accounting. The netcup task UUID is persisted.
+3. The provider is polled until it reports the target (timeout
+   `provider.routeTimeoutSeconds`). The task state is consulted on timeout.
+   `owner` becomes the target as soon as the provider confirms it.
+4. **Verifying**: `trafficProbes` must pass `successThreshold` times within
+   `verifyTimeoutSeconds`. On success the previous owner keeps the address for
+   `releaseDelaySeconds` to drain, then `holders = [owner]`.
+5. On verification failure `postRouteFailurePolicy` applies:
+   - `HoldDualOwnership` (default): keep both holders, set `Degraded`, keep
+     probing, and release the old node when traffic recovers.
+   - `Rollback`: route back to the previous owner if it is Healthy and budget
+     allows. The failed target is then skipped for 10 min.
+   - `Accept`: release the old node and report `Degraded`.
 
-The `node-interface` controller:
+Phases shown in `status.phase`: `Pending`, `Ready`, `Preparing`, `Routing`,
+`Verifying`, `Degraded`, `Paused`.
 
-- runs on every node
-- watches `FailoverIp` resources plus the local `Node`
-- uses the node's `foip.noshoes.xyz/primary-mac` annotation to find the local
-  interface
-- assigns the failover `/32` when the node is the current `SourceNode` or
-  `TargetNode`
-- removes stale ownership when the node is not part of the current transition
-- reports local ownership back into `FailoverIp.status.localOwners`
+Fencing: leader election makes one controller the writer, and every status
+write uses optimistic concurrency (resourceVersion). A conflict aborts the
+reconcile before any provider call.
 
-This controller is intentionally idempotent. Re-running it on the same input
-should not duplicate assignments or remove the address from the committed owner.
+## Route budget
 
-## Transition Flow
+netcup allows 10 routing requests per 5 min and 20 per hour per account.
+`status.routeHistory` keeps the attempts of the last hour.
+`provider.maxRoutesPer5Min` (default 8) and `provider.maxRoutesPerHour`
+(default 16) leave headroom for humans. `provider.minRouteIntervalSeconds`
+(default 30) spaces attempts. A 429 sets `status.nextRouteAllowedAt` from
+`Retry-After`. When failover is blocked by budget, the `RouteBudgetAvailable`
+condition goes False and `foip_failover_blocked_total{reason="budget"}`
+increases.
 
-The persisted state machine moves through these phases:
+## Agent
 
-`Idle -> Selecting -> Stabilizing -> PreparingTarget -> TargetPrepared -> RoutingProvider -> VerifyingProvider -> VerifyingTraffic -> Committing -> CleaningStaleOwners -> Succeeded`
+The agent runs on every node with `hostNetwork`, as uid 0 with only
+`NET_ADMIN`. It:
 
-When `Selecting` finds no candidate better than the current target (an
-adopted provider owner, a manual retry, or a canceled stabilization), it skips
-`Stabilizing` and moves straight to `PreparingTarget` with the same target.
-Every later gate still runs; the provider is only re-routed if it no longer
-points at the target.
+- adds `address/32` (or `/128`, with `nodad`) to the interface with the MAC in
+  `foip.noshoes.xyz/primary-mac`. Without that annotation it uses the interface
+  of the default route for the address family;
+- removes an address only when this agent recorded holding it, or when it is the
+  `spec.address` of some `FailoverAddress`, and this node is not a holder. It
+  never touches other addresses;
+- keeps the last desired state when the API server is unreachable. A partitioned
+  owner keeps serving;
+- never removes addresses on shutdown. A drain or upgrade must not drop
+  traffic. Release happens only through `status.holders`;
+- resyncs every 15s and on every change, which repairs drift;
+- heartbeats `FailoverNode.status` every 10s.
 
-The controller may also move to `Degraded` or `Blocked` when a safety gate
-fails, a provider mutation cannot be verified, or a contradictory persisted
-state is detected.
+## Deletion
 
-The important safety gates are:
-
-1. choose only annotated candidate nodes
-2. wait for the stabilization window and minimum healthy window
-3. confirm the target node is locally prepared before routing
-4. respect provider cooldown between mutations
-5. re-read the provider until ownership converges
-6. run pre-route and post-route probes at the configured phase
-7. commit the transition only after the provider and local ownership agree
-8. keep cleaning stale owners until exactly one node owns the `/32`
-9. reject provider owner changes made out of band. The fence compares the
-   observed owner against the persisted `providerObservedOwner` and accepts
-   exactly one expected change: the persisted target node's server id, so a
-   restart between the routing call and its verification can still converge.
-   Any other owner moves the transition to `Blocked`.
-
-If post-route probes fail, the configured recovery policy determines the
-outcome:
-
-- `HoldDualOwnership` leaves the system in a visible degraded state
-- `RollbackProvider` tries to restore the previous provider owner, bounded by
-  cooldown and provider fencing
-- `CommitDegraded` records the failure and stops trying to unwind the route
-- `ManualIntervention` blocks the transition until a user supplies a new manual
-  reconcile token
-
-## Node Selection
-
-Nodes are ranked by health. The controller prefers the node with the best score
-and only switches when a strictly healthier node exists.
-
-Health is ordered by the following issues, from most to least severe:
-
-1. `NetworkUnavailable=True`
-2. `Ready=False`
-3. `Ready=Unknown`
-4. `spec.unschedulable`
-5. `PIDPressure=True`
-6. `MemoryPressure=True`
-7. `DiskPressure=True`
-
-Nodes are eligible only when they have both the server ID annotation and the
-primary MAC annotation. If the current owner is still as healthy as the best
-candidate, the controller keeps the existing assignment to avoid flapping.
+The finalizer sets `holders = []`, waits until no fresh `FailoverNode` reports
+the address (agents stale for more than 2 min are ignored), clears the
+`status.loadBalancer` of bound Services, and then removes itself. The provider
+route is left as it is.
 
 ## Observability
 
-The operator exposes:
+Metrics (labels are the `FailoverAddress` name, never the IP):
 
-- Kubernetes Conditions that track readiness, stabilization, target
-  preparation, provider convergence, traffic verification, ownership
-  convergence, degradation, cooldown, and blocked states
-- deduplicated Kubernetes events for repeated failures and retries
-- low-cardinality Prometheus metrics for reconciliation, provider calls,
-  phase duration, cooldown blocks, probe outcomes, recovery actions, owner
-  counts, and terminal failures
-- OpenTelemetry spans correlated by transition ID
-- structured logs with redaction for URLs, addresses, and credential-like
-  values
+| Metric | Meaning |
+|---|---|
+| `foip_owner_info{failoveraddress,node}` | 1 for the current owner |
+| `foip_owner_local_endpoints{failoveraddress}` | Ready local endpoints of bound Services on the owner |
+| `foip_node_healthy{failoveraddress,node}` | 1 Healthy, 0 Failed, -1 no verdict |
+| `foip_public_probe_success{failoveraddress}` | Last traffic-probe result |
+| `foip_failovers_total{failoveraddress,reason}` | Routes started |
+| `foip_failover_blocked_total{failoveraddress,reason}` | budget, no_candidate, provider_error, paused |
+| `foip_route_budget_remaining{failoveraddress,window}` | 5m and 1h |
+| `foip_provider_requests_total{operation,result}` | SCP calls |
+| `foip_provider_token_last_success_timestamp_seconds{secret}` | Last good token refresh (the refresh token dies after 30 days unused) |
+| `foip_agent_address_operations_total{operation,result}` | Agent netlink changes |
+| `foip_agent_heartbeat_timestamp_seconds` | Agent liveness |
 
-On Kustomize installs a shipped NetworkPolicy gates ingress to the controller:
-the metrics port only accepts scrapes from namespaces labeled
-`metrics: enabled`, and the kubelet health-probe port is open to the node.
+The chart ships a `PrometheusRule` (opt-in) with: owner has 0 local endpoints
+for 2m (critical), public path down for 2m, failover blocked, token refresh
+failing or older than 1h, and agent heartbeat stale.
 
-These signals are intentionally generic. The docs and charts do not assume a
-specific ingress controller, WAF, reverse proxy, or monitoring backend.
+Conditions: `Ready`, `OwnerHealthy`, `ProviderSynced`, `PublicPathHealthy`,
+`RouteBudgetAvailable`, `EndpointCoverage` (False when an eligible node has no
+local endpoint, which warns about bad gateway placement before it matters).
 
-## Operational Notes
-
-- Failover is not immediate; it depends on Kubernetes observing node health and
-  the controller reconciling that state.
-- Netcup reassignment is rate limited, so cooldown is persisted across
-  reconciles and restarts.
-- The operator can keep both the source and target nodes owning the `/32`
-  while the handoff is in flight. Cleanup only removes stale ownership after
-  provider convergence and verification.
-- Manual retries use the `foip.noshoes.xyz/reconcile` annotation.
-- Helm can create `FailoverIp` and `FailoverProbe` resources at install time;
-  raw Kustomize installs must define them separately.
-
+Traces: OTLP over gRPC when `OTEL_EXPORTER_OTLP_ENDPOINT` is set.

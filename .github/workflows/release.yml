@@ -268,7 +268,10 @@ jobs:
             --app-version ${{ needs.prepare.outputs.version }} \
             --destination dist/
           helm push dist/foip-operator-${{ needs.prepare.outputs.version }}.tgz \
-            oci://${{ env.REGISTRY }}/thorion3006
+            oci://${{ env.REGISTRY }}/thorion3006 2>&1 | tee push.log
+          digest=$(awk '/^Digest:/ {print $2}' push.log)
+          test -n "$digest"
+          cosign sign --yes "${{ env.REGISTRY }}/thorion3006/foip-operator@$digest"
 
   validate:
     name: Validate release contracts
@@ -291,5 +294,5 @@ jobs:
       - name: Run deterministic packaging and release checks
         run: ./hack/validate-packaging.sh
 
-      - name: Run deterministic restart and release checks
-        run: go test ./test/e2e -run 'TestPersistedState|TestReleaseWorkflow' -count=1 -v
+      - name: Run unit tests
+        run: go test ./internal/engine/... ./internal/health/... ./internal/provider/... ./internal/agent/... -count=1

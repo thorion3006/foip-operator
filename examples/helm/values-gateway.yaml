@@ -1,0 +1,37 @@
+# Endpoint-aware: the owner must have a ready local endpoint of the gateway
+# Service (any gateway or ingress controller), and a traffic probe through the
+# address gates every failover and drives the PublicPathHealthy alert.
+failoverAddresses:
+  - name: public
+    address: 192.0.2.10
+    provider:
+      netcup:
+        credentialsSecret: netcup-scp
+      maxRoutesPer5Min: 8
+      maxRoutesPerHour: 16
+    services:
+      - namespace: gateway
+        name: public-gateway
+    health:
+      intervalSeconds: 5
+      failureThreshold: 6
+      successThreshold: 3
+    trafficProbes:
+      - name: edge
+        http:
+          scheme: HTTPS
+          port: 443
+          path: /healthz
+          host: health.example.com
+    postRouteFailurePolicy: HoldDualOwnership
+  - name: public-v6
+    address: "2001:db8:1::1"
+    provider:
+      netcup:
+        credentialsSecret: netcup-scp
+    services:
+      - namespace: gateway
+        name: public-gateway
+metrics:
+  serviceMonitor: {enabled: true}
+  prometheusRule: {enabled: true}

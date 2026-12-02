@@ -1,153 +1,127 @@
-{{- if .Values.controller.serviceAccount.create }}
----
+{{- $fullname := include "foip.fullname" . }}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: {{ include "foip-operator.fullname" . }}-controller
-  labels:
-    {{- include "foip-operator.labels" . | nindent 4 }}
+  name: {{ $fullname }}-controller
+  labels: {{- include "foip.labels" . | nindent 4 }}
 rules:
-- apiGroups: [""]
-  resources: [nodes]
-  verbs: [get, list, watch]
-- apiGroups: [foip.noshoes.xyz]
-  resources: [failoverips]
-  verbs: [get, list, watch, update, patch]
-- apiGroups: [foip.noshoes.xyz]
-  resources: [failoverips/status]
-  verbs: [get, update, patch]
-- apiGroups: [foip.noshoes.xyz]
-  resources: [failoverprobes]
-  verbs: [get, list, watch]
-- apiGroups: [foip.noshoes.xyz]
-  resources: [failoverprobes/status]
-  verbs: [get, update, patch]
-# FailoverIp events land in each FailoverIp's namespace, not only the release
-# namespace, so this is cluster-scoped.
-- apiGroups: [events.k8s.io]
-  resources: [events]
-  verbs: [create, patch]
+  - apiGroups: [foip.noshoes.xyz]
+    resources: [failoveraddresses]
+    verbs: [get, list, watch, update, patch]
+  - apiGroups: [foip.noshoes.xyz]
+    resources: [failoveraddresses/status]
+    verbs: [get, update, patch]
+  - apiGroups: [foip.noshoes.xyz]
+    resources: [failoveraddresses/finalizers]
+    verbs: [update]
+  - apiGroups: [foip.noshoes.xyz]
+    resources: [failovernodes]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [nodes, services]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [services/status]
+    verbs: [get, update, patch]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [get, list, watch]
+  - apiGroups: [events.k8s.io]
+    resources: [events]
+    verbs: [create, patch]
+  # Metrics endpoint authn/authz.
+  - apiGroups: [authentication.k8s.io]
+    resources: [tokenreviews]
+    verbs: [create]
+  - apiGroups: [authorization.k8s.io]
+    resources: [subjectaccessreviews]
+    verbs: [create]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ include "foip-operator.fullname" . }}-controller
-  labels:
-    {{- include "foip-operator.labels" . | nindent 4 }}
+  name: {{ $fullname }}-controller
+  labels: {{- include "foip.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: {{ include "foip-operator.fullname" . }}-controller
+  name: {{ $fullname }}-controller
 subjects:
-- kind: ServiceAccount
-  name: {{ include "foip-operator.controller.serviceAccountName" . }}
-  namespace: {{ .Release.Namespace }}
+  - kind: ServiceAccount
+    name: {{ $fullname }}-controller
+    namespace: {{ .Release.Namespace }}
 ---
+# Credentials Secrets and the leader-election Lease live in the release namespace only.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: {{ include "foip-operator.fullname" . }}-leader-election
-  labels:
-    {{- include "foip-operator.labels" . | nindent 4 }}
+  name: {{ $fullname }}-controller
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "foip.labels" . | nindent 4 }}
 rules:
-- apiGroups: [""]
-  resources: [configmaps]
-  verbs: [get, list, watch, create, update, patch, delete]
-- apiGroups: [coordination.k8s.io]
-  resources: [leases]
-  verbs: [get, list, watch, create, update, patch, delete]
-- apiGroups: [""]
-  resources: [events]
-  verbs: [create, patch]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, list, watch]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, list, watch, create, update, patch, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: {{ include "foip-operator.fullname" . }}-leader-election
-  labels:
-    {{- include "foip-operator.labels" . | nindent 4 }}
+  name: {{ $fullname }}-controller
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "foip.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: {{ include "foip-operator.fullname" . }}-leader-election
+  name: {{ $fullname }}-controller
 subjects:
-- kind: ServiceAccount
-  name: {{ include "foip-operator.controller.serviceAccountName" . }}
-  namespace: {{ .Release.Namespace }}
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: {{ include "foip-operator.fullname" . }}-secrets
-  labels:
-    {{- include "foip-operator.labels" . | nindent 4 }}
-rules:
-{{- $secretNames := list }}
-{{- range .Values.failoverIps }}
-{{- $secretNames = append $secretNames .secretName }}
-{{- end }}
-{{- range .Values.failoverProbes }}
-{{- with .credentialSecretRef }}
-{{- $secretNames = append $secretNames .name }}
-{{- end }}
-{{- end }}
-{{- $secretNames = concat $secretNames .Values.existingSecrets | uniq }}
-- apiGroups: [""]
-  resources: [secrets]
-  verbs: [list, watch]
-{{- if $secretNames }}
-- apiGroups: [""]
-  resources: [secrets]
-  resourceNames: {{- toYaml $secretNames | nindent 4 }}
-  verbs: [get]
-{{- end }}
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: {{ include "foip-operator.fullname" . }}-secrets
-  labels:
-    {{- include "foip-operator.labels" . | nindent 4 }}
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: {{ include "foip-operator.fullname" . }}-secrets
-subjects:
-- kind: ServiceAccount
-  name: {{ include "foip-operator.controller.serviceAccountName" . }}
-  namespace: {{ .Release.Namespace }}
-{{- end }}
-{{- if .Values.nodeInterface.serviceAccount.create }}
+  - kind: ServiceAccount
+    name: {{ $fullname }}-controller
+    namespace: {{ .Release.Namespace }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: {{ include "foip-operator.fullname" . }}-node-interface
-  labels:
-    {{- include "foip-operator.labels" . | nindent 4 }}
+  name: {{ $fullname }}-agent
+  labels: {{- include "foip.labels" . | nindent 4 }}
 rules:
-- apiGroups: [""]
-  resources: [nodes]
-  verbs: [get, list, watch]
-- apiGroups: [foip.noshoes.xyz]
-  resources: [failoverips]
-  verbs: [get, list, watch]
-- apiGroups: [foip.noshoes.xyz]
-  resources: [failoverips/status]
-  verbs: [get, update, patch]
+  - apiGroups: [foip.noshoes.xyz]
+    resources: [failoveraddresses]
+    verbs: [get, list, watch]
+  - apiGroups: [foip.noshoes.xyz]
+    resources: [failovernodes]
+    verbs: [get, list, watch, create]
+  - apiGroups: [foip.noshoes.xyz]
+    resources: [failovernodes/status]
+    verbs: [get, update, patch]
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list, watch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ include "foip-operator.fullname" . }}-node-interface
-  labels:
-    {{- include "foip-operator.labels" . | nindent 4 }}
+  name: {{ $fullname }}-agent
+  labels: {{- include "foip.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: {{ include "foip-operator.fullname" . }}-node-interface
+  name: {{ $fullname }}-agent
 subjects:
-- kind: ServiceAccount
-  name: {{ include "foip-operator.nodeInterface.serviceAccountName" . }}
-  namespace: {{ .Release.Namespace }}
+  - kind: ServiceAccount
+    name: {{ $fullname }}-agent
+    namespace: {{ .Release.Namespace }}
+{{- if .Values.metrics.enabled }}
+---
+# Grants scrapers access to the controller metrics endpoint. Bind it to your Prometheus ServiceAccount.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $fullname }}-metrics-reader
+  labels: {{- include "foip.labels" . | nindent 4 }}
+rules:
+  - nonResourceURLs: [/metrics]
+    verbs: [get]
 {{- end }}

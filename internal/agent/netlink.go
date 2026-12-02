@@ -1,0 +1,117 @@
+package agent
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"strings"
+
+	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
+)
+
+// Interfaces manipulates addresses on one host interface.
+type Interfaces interface {
+	// Resolve returns the interface name for a MAC, or the default-route interface of the family when mac is empty.
+	Resolve(mac string, v6 bool) (string, error)
+	// Addresses returns the addresses on the interface.
+	Addresses(link string) ([]netip.Addr, error)
+	// Add adds addr as a host route address (/32 or /128).
+	Add(link string, addr netip.Addr) error
+	// Remove removes addr.
+	Remove(link string, addr netip.Addr) error
+}
+
+// Netlink is the real Interfaces implementation.
+type Netlink struct{}
+
+// Resolve implements Interfaces.
+func (Netlink) Resolve(mac string, v6 bool) (string, error) {
+	if mac != "" {
+		links, err := netlink.LinkList()
+		if err != nil {
+			return "", fmt.Errorf("listing interfaces: %w", err)
+		}
+		for _, l := range links {
+			if strings.EqualFold(l.Attrs().HardwareAddr.String(), mac) {
+				return l.Attrs().Name, nil
+			}
+		}
+		return "", fmt.Errorf("no interface with MAC %s", mac)
+	}
+	family := netlink.FAMILY_V4
+	if v6 {
+		family = netlink.FAMILY_V6
+	}
+	routes, err := netlink.RouteList(nil, family)
+	if err != nil {
+		return "", fmt.Errorf("listing routes: %w", err)
+	}
+	for _, r := range routes {
+		if (r.Dst == nil || r.Dst.IP.IsUnspecified()) && r.LinkIndex > 0 {
+			l, err := netlink.LinkByIndex(r.LinkIndex)
+			if err != nil {
+				return "", err
+			}
+			return l.Attrs().Name, nil
+		}
+	}
+	return "", fmt.Errorf("no default route; set the node annotation foip.noshoes.xyz/primary-mac")
+}
+
+// Addresses implements Interfaces.
+func (Netlink) Addresses(name string) ([]netip.Addr, error) {
+	l, err := netlink.LinkByName(name)
+	if err != nil {
+		return nil, err
+	}
+	list, err := netlink.AddrList(l, netlink.FAMILY_ALL)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]netip.Addr, 0, len(list))
+	for _, a := range list {
+		if ip, ok := netip.AddrFromSlice(a.IP); ok {
+			out = append(out, ip.Unmap())
+		}
+	}
+	return out, nil
+}
+
+func hostAddr(addr netip.Addr) *netlink.Addr {
+	bits := 32
+	if addr.Is6() {
+		bits = 128
+	}
+	a := &netlink.Addr{IPNet: &net.IPNet{IP: net.IP(addr.AsSlice()), Mask: net.CIDRMask(bits, bits)}}
+	if addr.Is6() {
+		// No duplicate address detection: the address is routed to us, and DAD would delay it.
+		a.Flags = unix.IFA_F_NODAD
+	}
+	return a
+}
+
+// Add implements Interfaces.
+func (Netlink) Add(name string, addr netip.Addr) error {
+	l, err := netlink.LinkByName(name)
+	if err != nil {
+		return err
+	}
+	if err := netlink.AddrAdd(l, hostAddr(addr)); err != nil && !errors.Is(err, unix.EEXIST) {
+		return err
+	}
+	return nil
+}
+
+// Remove implements Interfaces.
+func (Netlink) Remove(name string, addr netip.Addr) error {
+	l, err := netlink.LinkByName(name)
+	if err != nil {
+		return err
+	}
+	if err := netlink.AddrDel(l, hostAddr(addr)); err != nil && !errors.Is(err, unix.EADDRNOTAVAIL) {
+		return err
+	}
+	return nil
+}

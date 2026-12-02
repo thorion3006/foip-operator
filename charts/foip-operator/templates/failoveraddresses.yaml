@@ -1,0 +1,10 @@
+{{- range .Values.failoverAddresses }}
+---
+apiVersion: foip.noshoes.xyz/v2
+kind: FailoverAddress
+metadata:
+  name: {{ required "failoverAddresses[].name is required" .name }}
+  labels: {{- include "foip.labels" $ | nindent 4 }}
+spec:
+  {{- toYaml (omit . "name") | nindent 2 }}
+{{- end }}

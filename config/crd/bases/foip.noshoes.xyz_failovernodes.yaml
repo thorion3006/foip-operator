@@ -1,0 +1,86 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.20.1
+  name: failovernodes.foip.noshoes.xyz
+spec:
+  group: foip.noshoes.xyz
+  names:
+    kind: FailoverNode
+    listKind: FailoverNodeList
+    plural: failovernodes
+    shortNames:
+    - fn
+    singular: failovernode
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.interface
+      name: Interface
+      type: string
+    - jsonPath: .status.addresses
+      name: Addresses
+      type: string
+    - jsonPath: .status.heartbeatTime
+      name: Heartbeat
+      type: date
+    - jsonPath: .status.lastError
+      name: Error
+      priority: 1
+      type: string
+    name: v2
+    schema:
+      openAPIV3Schema:
+        description: FailoverNode is the agent's report for one node. It is named
+          after the Node and owned by it.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          status:
+            description: FailoverNodeStatus is reported by the agent on the node.
+            properties:
+              addresses:
+                description: Addresses are the failover addresses this agent currently
+                  holds.
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: set
+              agentVersion:
+                description: AgentVersion is the version of the reporting agent.
+                type: string
+              heartbeatTime:
+                description: HeartbeatTime is refreshed by the agent every few seconds.
+                format: date-time
+                type: string
+              interface:
+                description: Interface is the network interface that holds failover
+                  addresses.
+                type: string
+              lastError:
+                description: LastError is the last address operation error, cleared
+                  on success.
+                type: string
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

@@ -1,255 +1,175 @@
 # foip-operator
 
-This operator manages a netcup failover IP with a persisted, restart-safe state
-machine. It selects among annotated Kubernetes nodes, verifies candidate readiness
-before touching the provider, supports optional reusable probes, and preserves
-ownership across controller restarts or leader changes.
+foip-operator keeps a [netcup](https://www.netcup.com) failover IP (IPv4, or an
+address in a routed IPv6 /64) on a Kubernetes node that can actually serve it,
+and moves it when that stops being true.
 
-The project is built in Go using [kubebuilder](https://book.kubebuilder.io/) and the
-[netcup SCP REST API](https://www.netcup.com/en/helpcenter/documentation/servercontrolpanel/api).
+"Can serve it" means more than "the node is Ready". The owner must have a live
+agent, a ready **local** endpoint of every Service bound to the address, and a
+passing `healthCheckNodePort` and node probes. Checks run all the time, not
+only during a failover. A node that stays Ready while its gateway pod moved
+away loses the address within about 30 seconds.
 
-This repository was developed with assistance from AI tools. Human review is still
-expected for changes that affect production behavior, security, or release artifacts.
+It works with any gateway, ingress controller or mesh that is exposed through a
+Kubernetes Service, and with any CNI or Service proxy that honours
+`status.loadBalancer` (kube-proxy, Cilium and others). See
+[examples/gateways](examples/gateways/README.md).
 
-The security workflow intentionally allows two Trivy misconfiguration exceptions
-that are required by the current architecture: the node-interface DaemonSet uses
-`hostNetwork: true` so it can manage the host `/32`, and the controller reads the
-runtime Netcup credentials from a Kubernetes Secret. These are deliberate
-exceptions, not oversights.
+v2 is a rewrite based on running v1 in production. See
+[ARCHITECTURE.md](ARCHITECTURE.md) for the design and the lessons behind it, and
+[MIGRATION.md](MIGRATION.md) for [why to upgrade](MIGRATION.md#why-migrate)
+from v1 and how to do it with no outage. Release notes:
+[v2.0.0](https://github.com/thorion3006/foip-operator/releases/tag/v2.0.0).
 
-For internals, controller flow, limitations, and edge cases, see [ARCHITECTURE.md](ARCHITECTURE.md).
-Release behavior is in the [v1.2.1 GitHub release notes](https://github.com/thorion3006/foip-operator/releases/tag/v1.2.1); the breaking API summary lives in the [v1.1.0 release notes](https://github.com/thorion3006/foip-operator/releases/tag/v1.1.0).
+This repository was developed with assistance from AI tools. Human review is
+still expected for changes that affect production behavior, security or
+release artifacts. It is a fork of
+[niklasbeierl/foip-operator](https://github.com/niklasbeierl/foip-operator);
+thanks to Niklas Beierl for the original project.
 
-## Fork Acknowledgement
+## How it works
 
-This repository is a fork of [niklasbeierl/foip-operator](https://github.com/niklasbeierl/foip-operator).
-Thanks to Niklas Beierl for the original project.
+- A **`FailoverAddress`** (cluster-scoped) describes one failover IP: the
+  credentials Secret, which Services must have endpoints on the owner, probes,
+  the netcup rate budget and what to do if traffic fails after a move.
+- The **controller** (Deployment, leader-elected) checks every eligible node
+  continuously, decides the owner, and routes the IP through the netcup SCP API
+  within its rate limits (10 routes per 5 min, 20 per hour).
+- The **agent** (DaemonSet, host network) adds the address to the owner's NIC
+  and removes it from nodes that should no longer hold it. Each agent reports in
+  its own `FailoverNode` object.
+- A Service with `loadBalancerClass: foip.noshoes.xyz/netcup` gets the address
+  in `status.loadBalancer`, so the operator is a real LoadBalancer
+  implementation. A Service of any other class can be followed instead.
 
-## Usage
+## Install
 
-Recommended install path: **Helm**.
-
-- Use Helm if you want the packaged release, chart values, and observability toggles
-- Use Kustomize if you want raw manifests, custom overlays, or to wire the resources into an existing GitOps flow
-
-### Prerequisites
-
-- A Kubernetes cluster
-- `kubectl` configured to access it
-- `helm` v3
-- A netcup account with at least one failover IP and the [SCP REST API](https://www.netcup.com/en/helpcenter/documentation/server/rest-api) enabled (API menu in the SCP)
+Prerequisites: Kubernetes 1.30 or later, Helm 3, and a netcup account with a
+failover IP and the [SCP REST API](https://www.netcup.com/en/helpcenter/documentation/servercontrolpanel/api)
+enabled.
 
 ### 1. Credentials
 
-Generate an OAuth2 offline refresh token using the included helper:
-
 ```sh
-go run ./cmd/netcup-auth/ --namespace <namespace> --secret-name netcup-scp-credentials
+go run ./cmd/netcup-auth/ --namespace foip-system --secret-name netcup-scp
 ```
 
-This opens a browser for the netcup device login flow, then prints a ready-to-paste
-`kubectl create secret` command containing `userId` and `refreshToken`.
+This runs the netcup device login in your browser and prints a
+`kubectl create secret` command with `userId` and `refreshToken`. The refresh
+token expires after 30 days without use. The operator uses it every minute, and
+the `FoipProviderTokenStale` alert fires if refreshes fail. Use a separate
+token for the operator, not the one you use for administration.
 
-### 2. Node annotations
+### 2. Nodes
 
-The operator identifies which netcup server each Kubernetes node corresponds to via
-two annotations. When you view your server in the SCP UI you can get the server ID
-from the URL and the primary MAC in the network section. Then you can annotate your
-nodes like this:
+Annotate every node that may own the address with its netcup server ID (from
+the SCP URL):
 
 ```sh
-kubectl annotate node <nodename> \
-  foip.noshoes.xyz/server-id=<integer-server-id> \
-  foip.noshoes.xyz/primary-mac=<mac-address>
+kubectl annotate node <node> foip.noshoes.xyz/server-id=<server-id>
 ```
 
-Only nodes with both annotations are considered for assignment.
+Optionally add `foip.noshoes.xyz/primary-mac=<mac>` to pick the interface.
+Without it the agent uses the interface of the default route.
 
-The controller uses those annotations to choose the target node, and the node-interface
-workload uses the MAC address to manage the local `/32`.
+### 3. Chart and address
 
-
-### 3. Install the chart
+```yaml
+# values.yaml
+failoverAddresses:
+  - name: public
+    address: 192.0.2.10
+    provider:
+      netcup:
+        credentialsSecret: netcup-scp
+    trafficProbes:                       # optional, recommended
+      - name: edge
+        http: {scheme: HTTPS, port: 443, path: /healthz, host: health.example.com}
+metrics:
+  serviceMonitor: {enabled: true}        # needs the Prometheus Operator CRDs
+  prometheusRule: {enabled: true}
+```
 
 ```sh
 helm install foip-operator oci://ghcr.io/thorion3006/foip-operator \
-  --namespace <namespace> \
-  --version <version> \
-  -f my-values.yaml
+  --namespace foip-system --version 2.0.0 -f values.yaml
 ```
 
-Helm unfortunately can't list available versions from oci registries yet, but you can
-for example use skopeo.
-
-```sh
-skopeo list-tags docker://ghcr.io/thorion3006/foip-operator
-```
-
-To get the default values:
-
-```sh
-helm show values oci://ghcr.io/thorion3006/foip-operator --version <version>
-```
-
-### Install with Kustomize
-
-If you prefer raw manifests or want to manage the deployment with your own overlays,
-use the Kustomize targets:
-
-```sh
-export IMG=ghcr.io/thorion3006/foip-operator/operator:<version>
-make install
-make deploy IMG=$IMG
-```
-
-If you want a single rendered manifest bundle for GitOps or offline use:
-
-```sh
-make build-installer IMG=$IMG
-kubectl apply -f dist/install.yaml
-```
-
-The default Kustomize install ships a NetworkPolicy that restricts ingress to
-the controller: the metrics endpoint (`:8443`) only accepts scrapes from
-namespaces labeled `metrics: enabled`, and the kubelet health-probe port
-(`:8081`, serving only `/healthz` and `/readyz`) is open to the node. Label
-the namespace your scraper runs in:
-
-```sh
-kubectl label namespace <monitoring-namespace> metrics=enabled
-```
-
-### 4. Create a FailoverIp resource (Optional)
-
-If you don't want to specify your foip in the helm values, you can create it manually. 
-In that case you need to grant the controller service account access to the secret, 
-either with a new Role and RoleBinding or by adding its name to `existingSecrets` in the 
-helm values.
+### 4. Point your gateway Service at it
 
 ```yaml
-# failoverip.yaml
-apiVersion: foip.noshoes.xyz/v1
-kind: FailoverIp
+apiVersion: v1
+kind: Service
 metadata:
-  name: my-failover-ip
-  namespace: <namespace>
+  name: public-gateway
+  namespace: gateway
+  annotations:
+    foip.noshoes.xyz/address: public
 spec:
-  ip: 1.2.3.4
-  secretName: netcup-scp-credentials
-  # Optional safety knobs:
-  # recoveryPolicy: HoldDualOwnership
-  # probeComposition: All
-  # probes:
-  #   - shared-http-check
+  type: LoadBalancer
+  loadBalancerClass: foip.noshoes.xyz/netcup
+  externalTrafficPolicy: Local
+  selector: {app: public-gateway}
+  ports: [{name: https, port: 443, targetPort: 8443}]
 ```
 
-```sh
-kubectl apply -f failoverip.yaml
-```
+Use `externalTrafficPolicy: Local` to keep client IPs. The operator then
+requires a local endpoint on the owner and probes the Service's
+`healthCheckNodePort` automatically.
 
-### Checking status
-
-```sh
-kubectl describe foip my-failover-ip
-```
-
-Inspect `status.phase`, `status.transitionID`, `status.sourceNode`,
-`status.targetNode`, `status.providerObservedOwner`, `status.localOwners`, and the
-`Ready`, `Stabilizing`, `TargetPrepared`, `ProviderConverged`,
-`TrafficVerified`, and `OwnershipConverged` Conditions. A successful handoff
-requires exactly one reported local owner; `Degraded` and `Blocked` are explicit
-safety states, not transient log messages.
-
-Set `spec.recoveryPolicy` to `HoldDualOwnership` (the safe default),
-`RollbackProvider`, `CommitDegraded`, or `ManualIntervention` to choose the
-post-route probe failure behavior.
-
-`FailoverProbe` resources are optional and ingress-neutral. Use `TCP`, `TLS`,
-`HTTP`, `HTTPS`, or `Kubernetes` probes with `All`, `Any`, or quorum
-composition. Network targets may use `${targetNodeIP}` or `${failoverIP}`;
-explicit DNS names are also supported. TLS/HTTPS probes use certificate
-verification by default and may reference a PEM CA bundle through
-`spec.caBundleSecretRef`.
-
-Provider cooldown, candidate hysteresis, and stale-owner cleanup are persisted
-in `FailoverIp` status. Tune `failureThreshold`, `recoveryThreshold`,
-`cleanupMaxAttempts`, and `cleanupRetrySeconds` only when the default safety
-budget is unsuitable; cleanup becomes `Degraded` when its bounded budget is
-exhausted.
-
-After correcting a blocked/degraded cause, request one controlled retry by
-changing the reconciliation token. The retry restarts at `Selecting`; if the
-current target is still the healthiest node it is kept and the transition
-re-runs every gate from `PreparingTarget`:
-
-```sh
-kubectl annotate foip my-failover-ip \
-  foip.noshoes.xyz/reconcile="$(date +%s)" --overwrite
-```
-
-Reusable `FailoverProbe` objects can be installed once and referenced from
-multiple `FailoverIp` resources. The chart supports creating both kinds of
-resources at install time with `failoverIps` and `failoverProbes`.
-
-### Troubleshooting
-
-Check logs across all operator pods:
-
-```sh
-kubectl logs -l app.kubernetes.io/name=foip-operator \
-  --all-containers --prefix -f --max-log-requests 10
-```
-
-If you want to access LoadBalancer services (e.g. via klipper/ServiceLB/Cilium 
-Node IPAM LB) through the failover IP, add it as an external IP to the service:
+If another controller must keep owning the Service (Cilium LB-IPAM, MetalLB, or
+a gateway that cannot set `loadBalancerClass`), list it in the
+`FailoverAddress` instead. Ownership is still endpoint-aware:
 
 ```yaml
-# ...
 spec:
-# ...
-  externalIPs:
-    - 1.2.3.4
-# ...
+  services:
+    - namespace: gateway
+      name: public-gateway
 ```
 
-### Observability
+## Operating it
 
-The operator serves metrics over TLS on `:8443`. On Kustomize installs the
-shipped NetworkPolicy admits scrapes only from namespaces labeled
-`metrics: enabled` (see the install section above); a Prometheus
-`ServiceMonitor` scaffold is available under `config/prometheus` if you use the
-Prometheus Operator. The Helm chart leaves metrics traffic unconstrained.
+```console
+$ kubectl get failoveraddress
+NAME     ADDRESS        PHASE   OWNER   PUBLIC   AGE
+public   192.0.2.10     Ready   node-a  True     3d
 
-Tracing is enabled through OpenTelemetry environment variables. Set an OTLP endpoint
-from your deployment tooling and the binaries will export spans automatically:
+$ kubectl get failoveraddress public -o jsonpath='{range .status.nodes[*]}{.name}{"\t"}{.verdict}{"\t"}{.localEndpoints}{"\t"}{.reason}{"\n"}{end}'
+node-a  Healthy  1
+node-b  Healthy  1
+node-c  Failed   0  NoLocalEndpoints gateway/public-gateway
 
-```sh
-OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector.observability:4317
-OTEL_SERVICE_NAME=foip-operator-foip
-OTEL_RESOURCE_ATTRIBUTES=service.version=1.2.1,foip.component=foip
+$ kubectl get failovernodes
 ```
 
-The Helm chart wires the service name and resource attributes by default for both
-the controller and node-interface workloads. If you deploy with the raw Kustomize
-manifests, add the same environment variables to your pod specs.
+| You want to | Do |
+|---|---|
+| Move the address by hand | Set `spec.paused: true`, route it in the SCP UI or API, and the operator follows. Unpause when done. A manual route while unpaused is also adopted, with an `ExternalRouteAdopted` event |
+| Drain a node | Cordon it. The address leaves within the failure window, before pods are evicted |
+| See why it did not move | `kubectl describe failoveraddress <name>`: `status.nodes[].reason`, the `RouteBudgetAvailable` and `EndpointCoverage` conditions, and events |
+| Remove it | `kubectl delete failoveraddress <name>`. Every agent drops the address first. Delete FailoverAddresses before uninstalling the chart |
 
-In the Helm chart you can also toggle observability features directly:
+Phases: `Pending`, `Ready`, `Preparing`, `Routing`, `Verifying`, `Degraded`,
+`Paused`. `Ready=False` together with the `FoipOwnerHasNoLocalEndpoints`,
+`FoipPublicPathDown` or `FoipFailoverBlocked` alerts means action is needed.
 
-```yaml
-observability:
-  metrics:
-    enabled: true
-  traces:
-    enabled: true
-  otlp:
-    endpoint: http://otel-collector.observability.svc.cluster.local:4317
-    insecure: true
-```
+## Configuration reference
 
-- Set `observability.metrics.enabled: false` to stop binding the `/metrics` port.
-- Set `observability.traces.enabled: false` to skip OTLP export env wiring.
-- Point `observability.otlp.endpoint` at any collector you want, with `insecure`
-  controlling whether the chart injects `OTEL_EXPORTER_OTLP_INSECURE=true`.
+`kubectl explain failoveraddress.spec` documents every field. Defaults:
+
+| Field | Default | Notes |
+|---|---|---|
+| `health.intervalSeconds` | 5 | Per node |
+| `health.failureThreshold` | 6 | 30s before an owner counts as failed |
+| `health.successThreshold` | 3 | Before a node can become a target |
+| `health.serviceHealthCheck` | true | Probe `healthCheckNodePort` of `Local` Services |
+| `provider.maxRoutesPer5Min` / `maxRoutesPerHour` | 8 / 16 | netcup allows 10 / 20 per account. Leave headroom for humans and other addresses |
+| `provider.minRouteIntervalSeconds` | 30 | |
+| `postRouteFailurePolicy` | HoldDualOwnership | Or `Rollback`, `Accept` |
+| `releaseDelaySeconds` | 30 | The old owner keeps the address this long to drain |
+
+Values for the chart are in [charts/foip-operator/values.yaml](charts/foip-operator/values.yaml).
 
 ## License
 

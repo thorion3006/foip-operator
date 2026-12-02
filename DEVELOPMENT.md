@@ -18,7 +18,7 @@ The shell includes:
 - `kubectl`
 - Helm
 - Kind
-- Kustomize
+
 - `ko` and `skopeo`
 - `direnv` and `nix-direnv`
 - GNU Make, Git, `jq`, and `yq`
@@ -40,67 +40,52 @@ With `nix-direnv` enabled, entering the repository activates the cached Nix deve
 ## Common workflows
 
 ```bash
-make generate
-make manifests
-make fmt
-make vet
-make test
+make manifests generate   # CRDs (config/crd/bases, linked into the chart) and deepcopy
+make test                 # unit tests, envtest integration tests and the chart dry-run
 make lint
-make helm-lint
+make release-readiness    # helm lint, render examples, package, assert security defaults
+make test-e2e             # 4-node kind cluster, fake netcup API, real agents and kube-proxy
 ```
 
-Build the three binaries:
+If `nix develop` fails in a git worktree with `unsupported extension name
+extensions.refstorage`, use `nix develop path:.`.
+
+Build the binaries (`controller`, `agent`, `netcup-auth`, `fake-netcup`):
 
 ```bash
 make build
 ```
 
-Build the operator image using the fork default:
+Build the image (both binaries in one image; the chart picks the command):
 
 ```bash
 make docker-build
 ```
 
-The release image tag and Helm chart version are read from the root `VERSION`
-file, so a future version bump only needs one canonical edit plus the sync
-command below.
+The release image tag and the chart version come from the root `VERSION`
+file. Change it with `make bump-version NEW_VERSION=x.y.z`.
 
-The default image is:
+## Code map
 
-```text
-ghcr.io/thorion3006/foip-operator/operator:<version>
-```
+| Path | Role |
+|---|---|
+| `api/v2` | `FailoverAddress` and `FailoverNode` |
+| `internal/engine` | Pure ownership decisions and the route budget. No I/O: every rule is a table test |
+| `internal/health` | Probes and the hysteresis tracker |
+| `internal/controller` | Observation (Nodes, EndpointSlices, agents), the health loop, the reconciler, the LoadBalancer Service controller |
+| `internal/provider` | Provider interface, netcup client, in-memory fake |
+| `internal/agent` | Per-node address management over netlink |
+| `cmd/fake-netcup` | HTTP fake of the netcup API with its rate limits, for e2e |
+| `test/chart` | Renders the chart and dry-runs it against envtest |
+| `test/e2e` | kind end-to-end tests |
+
+When you change a decision rule, add a case to `internal/engine/engine_test.go`
+first. Incidents from production belong there as named tests.
 
 ## Observability
 
-The manager Deployment and Helm chart expose Prometheus-scrapable metrics on
-`/metrics`. Traces are exported through OpenTelemetry when you provide an OTLP
-endpoint via environment variables such as `OTEL_EXPORTER_OTLP_ENDPOINT`.
-
-The chart sets `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES` for both the
-controller and node-interface workloads. For raw kustomize installs, patch the
-same env vars into `config/manager/manager.yaml` or your own overlay.
-
-The chart also exposes `observability.metrics.enabled` and
-`observability.traces.enabled` so you can switch off metrics or tracing without
-changing the application image. `observability.otlp.endpoint` and
-`observability.otlp.insecure` control the collector target.
-
-The metrics are deliberately resource-independent. Useful generic alert rules
-include `foip_failover_phase{phase="Blocked"} > 0` or
-`increase(foip_provider_cooldown_block_total[10m]) > 0`; dashboards should use
-phase, provider, operation, and outcome labels only. Transition spans use the
-`foip.transition_id` attribute, so provider and probe child spans can be joined
-without putting IP addresses, URLs, headers, or credentials into labels.
-
-Note that `make deploy` (and `dist/install.yaml`) ships a NetworkPolicy that
-admits `:8443` scrapes only from namespaces labeled `metrics: enabled`; the
-kubelet health probes on `:8081` are always allowed. The e2e suite labels its
-namespace before scraping — do the same for any local Prometheus.
-
-For a product-neutral deployment, scrape `/metrics` with Prometheus (or a
-compatible collector), send OTLP traces to any OpenTelemetry Collector, and
-route the two example expressions to the alerting system of your choice.
+See [ARCHITECTURE.md](ARCHITECTURE.md#observability) for metrics, conditions and
+the shipped alerts. Traces go to `observability.otlp.endpoint` (OTLP/gRPC) when set.
 
 Package and publish the Helm chart using the version from `VERSION`:
 

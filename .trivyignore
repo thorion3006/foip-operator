@@ -1,5 +1,11 @@
-# Intentional architecture exceptions:
-# - The node-interface DaemonSet must use host networking to manage the host /32.
-# - The controller must read runtime Netcup credentials from a Secret.
+# Intentional architecture exceptions, all for the node agent DaemonSet
+# (the controller runs non-root without capabilities; hack/validate-packaging.sh asserts it):
+# - host networking, to manage the failover address on the host NIC;
+# - uid 0 with only NET_ADMIN: a non-root process gets no effective capabilities
+#   (seen in production with v1: "operation not permitted").
+# And the controller reads the netcup credentials from a Secret.
 KSV-0009
+KSV-0012
+KSV-0022
 KSV-0041
+KSV-0105

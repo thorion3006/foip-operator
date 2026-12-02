@@ -1,5 +1,0 @@
-## Append samples of your project ##
-resources:
-- netcup_v1_failoverip.yaml
-- failoverprobe_tcp.yaml
-# +kubebuilder:scaffold:manifestskustomizesamples

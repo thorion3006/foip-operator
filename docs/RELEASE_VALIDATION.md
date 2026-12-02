@@ -1,24 +1,26 @@
 # Release validation
 
-The packaging gate is deterministic and does not need a Kubernetes cluster or
-network access:
+Before a release, all of these must pass:
 
-```sh
-./hack/validate-packaging.sh
-```
+| Gate | Command | Covers |
+|---|---|---|
+| Unit and integration | `make test` | Decision engine (incl. the endpoint-less owner incident), budget, hysteresis, netcup client, agent, envtest controller runs |
+| Chart schema | `make test` (`test/chart`) | The rendered chart is accepted by a real API server (server-side dry-run), CRD CEL rules included |
+| Packaging | `make release-readiness` | helm lint, example values render, package, security defaults |
+| End to end | `make test-e2e` | 4-node kind cluster: endpoint-driven failover, agent restart, deletion cleanup |
+| Live canary (manual) | see below | The real netcup API |
 
-It lints and renders the Helm chart with both default and conservative example
-values, checks node-health-only plus TCP/HTTPS/Kubernetes/composed resources,
-and verifies safe defaults for replicas, disruption protection, pod security,
-and Secret `resourceNames`. It also checks that the release workflow keeps
-manifest-index metadata, validates one Linux `amd64` and one Linux `arm64`
-entry, and packages/pushes the chart using the release version.
+The release workflow builds `linux/amd64` and `linux/arm64` images, signs the
+image and the chart with cosign (keyless), and attaches SBOM and provenance
+attestations.
 
-The release workflow runs this gate before the publish job. The workflow's
-registry step additionally verifies the actual multi-architecture manifest by
-digest and attaches SBOM/provenance attestations.
+## Live canary drill (per release, on a non-critical failover IP)
 
-External-only checks remain external by design: registry authentication and
-push/sign/attest operations, the live netcup API, real TCP/HTTPS endpoints,
-Kubernetes API readiness, and a Kind deployment are not reproduced by the
-offline packaging gate.
+1. Install the release candidate with `paused: true` and check that `status.owner`
+   matches the owner shown in the SCP UI or API.
+2. Set `paused: false`. Cordon the owner and confirm that the address moves within
+   `failureThreshold x intervalSeconds` plus the route time. Record the time.
+3. Scale the gateway so the new owner has no local endpoint and confirm that it moves
+   again.
+4. Check `foip_route_budget_remaining` and `foip_provider_token_last_success_timestamp_seconds`.
+5. Uncordon. The address must **not** move back.

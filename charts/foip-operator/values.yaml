@@ -1,103 +1,84 @@
 image:
   repository: ghcr.io/thorion3006/foip-operator/operator
   pullPolicy: IfNotPresent
-  # Overrides the image tag; defaults to the chart appVersion.
+  # Defaults to the chart appVersion.
   tag: ""
 
 imagePullSecrets: []
 nameOverride: ""
 fullnameOverride: ""
+logLevel: info
 
-# FailoverIp resources to create at install time.
-# - name: my-foip
-#   ip: 1.2.3.4
-#   secretName: netcup-scp-credentials
-#   providerCooldownSeconds: 60
-#   failureThreshold: 3
-#   recoveryThreshold: 2
-#   stabilizationSeconds: 30
-#   cleanupMaxAttempts: 15
-#   cleanupRetrySeconds: 2
-#   recoveryPolicy: HoldDualOwnership
-#   probeComposition: All
-#   probes: []
-failoverIps: []
-
-# Reusable, ingress-neutral probes to install with the chart.
-failoverProbes: []
-
-# Additional pre-existing secrets the foip operator should be allowed to read.
-# Secrets referenced in failoverIps are included automatically.
-existingSecrets: []
+# FailoverAddress resources to create (cluster-scoped). Each entry is the
+# spec plus a name; see the README and `kubectl explain failoveraddress.spec`.
+# The credentials Secret (keys userId and refreshToken) must exist in the
+# release namespace.
+#
+# - name: public
+#   address: 192.0.2.10
+#   provider:
+#     netcup:
+#       credentialsSecret: netcup-scp
+#   # Optional: Services whose ready endpoints the owner must have. LoadBalancer
+#   # Services with loadBalancerClass foip.noshoes.xyz/netcup that are bound to
+#   # this address are added automatically.
+#   services:
+#     - namespace: gateway
+#       name: public-gateway
+#   trafficProbes:
+#     - name: edge
+#       http: {scheme: HTTPS, port: 443, path: /healthz, host: health.example.com}
+failoverAddresses: []
 
 controller:
   replicas: 2
+  priorityClassName: ""
   podDisruptionBudget:
     enabled: true
     minAvailable: 1
-  podAntiAffinity:
-    enabled: true
-  serviceAccount:
-    create: true
-    annotations: {}
-    name: ""
   podAnnotations: {}
   podLabels: {}
-  podSecurityContext:
-    runAsNonRoot: true
-    seccompProfile:
-      type: RuntimeDefault
-  securityContext:
-    readOnlyRootFilesystem: true
-    allowPrivilegeEscalation: false
-    capabilities:
-      drop: [ALL]
+  extraEnv: []
   resources:
-    limits:
-      cpu: 500m
-      memory: 128Mi
-    requests:
-      cpu: 10m
-      memory: 64Mi
+    requests: {cpu: 10m, memory: 64Mi}
+    limits: {memory: 192Mi}
   nodeSelector: {}
   tolerations: []
+  # Defaults to a preferred anti-affinity across nodes.
   affinity: {}
 
-nodeInterface:
-  serviceAccount:
-    create: true
-    annotations: {}
-    name: ""
+agent:
+  # The agent must run wherever the address may live; keep it scheduled under pressure.
+  priorityClassName: system-node-critical
+  healthPort: 8082
+  # Host network: the default keeps metrics off. Set e.g. 127.0.0.1:9442 to enable.
+  metricsBindAddress: "0"
   podAnnotations: {}
   podLabels: {}
-  podSecurityContext:
-    runAsNonRoot: true
-    seccompProfile:
-      type: RuntimeDefault
-  securityContext:
-    readOnlyRootFilesystem: true
-    allowPrivilegeEscalation: false
-    capabilities:
-      drop: [ALL]
-      add: [NET_ADMIN]
-  # Requests keep the per-node agent off BestEffort QoS so node pressure does
-  # not evict the process holding the /32 during a handoff.
   resources:
-    limits:
-      cpu: 500m
-      memory: 128Mi
-    requests:
-      cpu: 10m
-      memory: 64Mi
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {memory: 128Mi}
   nodeSelector: {}
-  tolerations: []
-  affinity: {}
+  tolerations:
+    - operator: Exists
+
+metrics:
+  enabled: true
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    labels: {}
+  prometheusRule:
+    enabled: false
+    labels: {}
+
+networkPolicy:
+  enabled: false
+  metricsNamespaceSelector:
+    metrics: enabled
 
 observability:
-  metrics:
-    enabled: true
-  traces:
-    enabled: true
   otlp:
+    # OTLP/gRPC endpoint for traces, e.g. http://otel-collector.observability:4317
     endpoint: ""
     insecure: true

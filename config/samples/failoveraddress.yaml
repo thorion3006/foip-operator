@@ -1,0 +1,38 @@
+# A failover IPv4 address that follows the endpoints of a gateway Service.
+# Works with any gateway or ingress controller exposed through a Service.
+apiVersion: foip.noshoes.xyz/v2
+kind: FailoverAddress
+metadata:
+  name: public
+spec:
+  address: 192.0.2.10
+  provider:
+    netcup:
+      credentialsSecret: netcup-scp   # keys userId, refreshToken; in the operator namespace
+  trafficProbes:
+    - name: edge
+      http:
+        scheme: HTTPS
+        port: 443
+        path: /healthz
+        host: health.example.com
+---
+# The Service gets status.loadBalancer.ingress[0].ip = 192.0.2.10 and its
+# endpoints decide which node may own the address.
+apiVersion: v1
+kind: Service
+metadata:
+  name: public-gateway
+  namespace: gateway
+  annotations:
+    foip.noshoes.xyz/address: public
+spec:
+  type: LoadBalancer
+  loadBalancerClass: foip.noshoes.xyz/netcup
+  externalTrafficPolicy: Local
+  selector:
+    app: public-gateway
+  ports:
+    - name: https
+      port: 443
+      targetPort: 8443
