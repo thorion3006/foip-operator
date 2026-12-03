@@ -11,7 +11,7 @@ import (
 
 // Needs CAP_NET_ADMIN, for example: unshare -rn go test ./internal/agent/
 func TestNetlinkRemoveDeletesAnyPrefix(t *testing.T) {
-	link := &netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: "foiptest0"}}
+	link := &netlink.Dummy{Name: "foiptest0"}
 	if err := netlink.LinkAdd(link); err != nil {
 		t.Skipf("cannot create a dummy link (needs NET_ADMIN): %v", err)
 	}
