@@ -361,6 +361,14 @@ func (x *decider) preparing() {
 		x.routed()
 		return
 	}
+	if x.in.ProviderKnown && x.in.ProviderServerID != 0 && x.providerNode() != t.From {
+		// Someone else routed it elsewhere while we prepared: adopt theirs.
+		x.event(true, "TransitionSuperseded", "Transition %s superseded: provider now routes to server %d", t.ID, x.in.ProviderServerID)
+		x.st.Transition = nil
+		x.st.Holders = nonEmpty(x.st.Owner)
+		x.steady()
+		return
+	}
 	if !target.Holding {
 		if x.in.Now.Sub(t.StartedAt.Time) > PrepareTimeout {
 			x.abort("PrepareTimeout", "the target agent did not report holding the address")
