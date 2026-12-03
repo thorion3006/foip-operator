@@ -138,7 +138,13 @@ func (r *FailoverAddressReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 			SkippedUntil: r.Tracker.SkippedUntil(fa.Name, nv.Node.Name),
 		})
 	}
-	in.TrafficOK, _ = r.Tracker.TrafficOK(fa.Name)
+	if t := st.Transition; t != nil && t.RoutedAt != nil {
+		// Status times have second precision: only count rounds that started at
+		// least a second after the provider confirmed the new route.
+		in.TrafficOK, _ = r.Tracker.TrafficOKSince(fa.Name, t.RoutedAt.Add(time.Second))
+	} else {
+		in.TrafficOK, _ = r.Tracker.TrafficOK(fa.Name)
+	}
 	d := engine.Decide(in)
 
 	for _, s := range d.Skips {

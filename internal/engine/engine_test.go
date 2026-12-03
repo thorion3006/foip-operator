@@ -415,3 +415,19 @@ func TestBudgetWindows(t *testing.T) {
 		}
 	}
 }
+
+// A traffic verdict measured before the provider confirmed the route must not
+// commit the transition: verification needs fresh rounds against the new route.
+func TestRoutedWithTrafficProbesWaitsForFreshVerdict(t *testing.T) {
+	st, cands := routingStatus()
+	in := input(st, cands, 2)
+	in.Spec.TrafficProbes = []foipv2.Probe{{Name: "edge"}}
+	in.TrafficOK = new(true)
+	d := Decide(in)
+	if d.Status.Transition == nil || d.Status.Transition.RoutedAt == nil || d.Status.Phase != foipv2.PhaseVerifying {
+		t.Fatalf("transition=%+v phase=%s", d.Status.Transition, d.Status.Phase)
+	}
+	if !slices.Equal(d.Status.Holders, []string{"node-a", "node-b"}) || d.Status.ReleaseAt != nil {
+		t.Fatalf("holders=%v releaseAt=%v", d.Status.Holders, d.Status.ReleaseAt)
+	}
+}

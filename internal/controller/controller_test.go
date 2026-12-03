@@ -10,6 +10,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/config"
@@ -165,4 +166,31 @@ func TestOutOfBandRouteIsAdoptedAndDeletionReleases(t *testing.T) {
 		t.Fatalf("route count = %d, want 0", n)
 	}
 	deleteFA(h, "oob")
+}
+
+// An omitted spec.health must get the documented defaults, not zero values.
+func TestOmittedHealthGetsDefaults(t *testing.T) {
+	needEnv(t)
+	fa := &foipv2.FailoverAddress{
+		Name: "defaults",
+		Spec: foipv2.FailoverAddressSpec{
+			Address:  "192.0.2.99",
+			Provider: foipv2.ProviderSpec{Netcup: foipv2.NetcupProvider{CredentialsSecret: "netcup"}},
+		},
+	}
+	// Send JSON without the health key, as kubectl or Helm would.
+	raw := map[string]any{
+		"apiVersion": "foip.noshoes.xyz/v2", "kind": "FailoverAddress",
+		"metadata": map[string]any{"name": fa.Name},
+		"spec":     map[string]any{"address": fa.Spec.Address, "provider": map[string]any{"netcup": map[string]any{"credentialsSecret": "netcup"}}},
+	}
+	u := &unstructured.Unstructured{Object: raw}
+	must(t, k8s.Create(context.Background(), u))
+	t.Cleanup(func() { _ = k8s.Delete(context.Background(), u) })
+	got := &foipv2.FailoverAddress{}
+	must(t, k8s.Get(context.Background(), types.NamespacedName{Name: fa.Name}, got))
+	h := got.Spec.Health
+	if h.IntervalSeconds != 5 || h.FailureThreshold != 6 || h.SuccessThreshold != 3 || h.ServiceHealthCheck == nil || !*h.ServiceHealthCheck {
+		t.Fatalf("health defaults not applied: %+v", h)
+	}
 }

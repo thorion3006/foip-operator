@@ -229,6 +229,7 @@ type FailoverAddressSpec struct {
 	Services []ServiceReference `json:"services,omitempty"`
 
 	// +optional
+	// +kubebuilder:default={}
 	Health HealthSpec `json:"health,omitempty"`
 
 	// TrafficProbes dial the failover address. They gate the end of a transition and

@@ -42,3 +42,17 @@ func TestTrafficUnknownUntilVerdict(t *testing.T) {
 		t.Fatal("reset must clear the verdict")
 	}
 }
+
+func TestTrafficOKSinceIgnoresOlderRounds(t *testing.T) {
+	tr := NewTracker()
+	th := Thresholds{Success: 1, Failure: 1}
+	t0 := time.Unix(1000, 0)
+	tr.RecordTraffic("a", true, "", th, t0)
+	if ok, _ := tr.TrafficOKSince("a", t0.Add(time.Second)); ok != nil {
+		t.Fatalf("verdict from a round before the route: %v", *ok)
+	}
+	tr.RecordTraffic("a", true, "", th, t0.Add(2*time.Second))
+	if ok, _ := tr.TrafficOKSince("a", t0.Add(time.Second)); ok == nil || !*ok {
+		t.Fatal("want a fresh healthy verdict")
+	}
+}

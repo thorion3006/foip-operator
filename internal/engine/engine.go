@@ -423,6 +423,13 @@ func (x *decider) routed() {
 	x.st.Owner = t.To
 	x.st.Holders = union(nonEmpty(t.From), t.To)
 	x.event(false, "Routed", "Transition %s: provider routes the address to %s", t.ID, t.To)
+	if len(x.in.Spec.TrafficProbes) > 0 {
+		// Input.TrafficOK was measured before the provider confirmed the route.
+		// Verification needs fresh rounds against the new route.
+		x.st.Phase = foipv2.PhaseVerifying
+		x.requeue(2 * time.Second)
+		return
+	}
 	x.verifying()
 }
 

@@ -71,6 +71,7 @@ spec:
                 - message: address is immutable
                   rule: self == oldSelf
               health:
+                default: {}
                 description: HealthSpec configures continuous per-node health evaluation.
                 properties:
                   failureThreshold:
