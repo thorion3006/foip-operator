@@ -19,6 +19,8 @@ type counter struct {
 	verdict   engine.Verdict
 	reason    string
 	checkedAt time.Time
+	// since is when the first round of this counter started.
+	since time.Time
 }
 
 // record updates the counter and returns true when the verdict changed.
@@ -104,7 +106,7 @@ func (t *Tracker) RecordTraffic(address string, ok bool, reason string, th Thres
 	defer t.mu.Unlock()
 	c := t.traffic[address]
 	if c == nil {
-		c = &counter{}
+		c = &counter{since: now}
 		t.traffic[address] = c
 	}
 	return c.record(ok, reason, th, now)
@@ -120,6 +122,20 @@ func (t *Tracker) TrafficOK(address string) (*bool, string) {
 	}
 	ok := c.verdict == engine.Healthy
 	return &ok, c.reason
+}
+
+// TrafficOKSince is TrafficOK, but only counts rounds that started after since.
+// A verdict built partly from older rounds is dropped, so the next rounds start
+// a fresh count. Verification after a route uses it, so rounds that ran against
+// the old route can never confirm the new one.
+func (t *Tracker) TrafficOKSince(address string, since time.Time) (*bool, string) {
+	t.mu.Lock()
+	c := t.traffic[address]
+	if c != nil && !c.since.After(since) {
+		delete(t.traffic, address)
+	}
+	t.mu.Unlock()
+	return t.TrafficOK(address)
 }
 
 // ResetTraffic clears the traffic verdict, so verification after a route starts fresh.
