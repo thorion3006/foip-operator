@@ -207,6 +207,11 @@ func (x *decider) steady() {
 			// Held dual after a failed verification: degraded until traffic recovers.
 			x.st.Phase = foipv2.PhaseDegraded
 		}
+		if len(x.in.Spec.TrafficProbes) > 0 && x.in.TrafficOK != nil && !*x.in.TrafficOK {
+			// The public path fails (for example after an accepted failed
+			// verification): report it, but do not move a working owner for it.
+			x.st.Phase = foipv2.PhaseDegraded
+		}
 		if x.st.Owner == "" {
 			x.st.Phase = foipv2.PhasePending
 		}

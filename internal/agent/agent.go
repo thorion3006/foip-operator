@@ -69,9 +69,11 @@ func (a *Agent) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, err
 
 	desired := map[netip.Addr]bool{}
 	managed := map[netip.Addr]bool{}
+	reported := map[netip.Addr]bool{}
 	for _, s := range fn.Status.Addresses {
 		if ip, err := netip.ParseAddr(s); err == nil {
 			managed[ip] = true
+			reported[ip] = true
 		}
 	}
 	for _, fa := range list.Items {
@@ -94,8 +96,13 @@ func (a *Agent) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, err
 		link, ok := links[v6]
 		if !ok {
 			if link, err = a.Interfaces.Resolve(mac, v6); err != nil {
-				if desired[ip] {
+				if desired[ip] || reported[ip] {
 					errs = append(errs, err)
+				}
+				// Unknown state: keep reporting what we held, so a release is never
+				// confirmed before the address is known to be gone.
+				if reported[ip] {
+					held[ip] = true
 				}
 				continue
 			}
@@ -104,6 +111,9 @@ func (a *Agent) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, err
 		present, err := a.Interfaces.Addresses(link)
 		if err != nil {
 			errs = append(errs, err)
+			if reported[ip] {
+				held[ip] = true
+			}
 			continue
 		}
 		has := slices.Contains(present, ip)

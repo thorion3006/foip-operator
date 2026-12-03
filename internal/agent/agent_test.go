@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"slices"
 	"testing"
@@ -17,15 +18,21 @@ import (
 	foipv2 "github.com/thorion3006/foip-operator/api/v2"
 )
 
-type fakeIfaces struct{ addrs map[string][]netip.Addr }
+type fakeIfaces struct {
+	addrs map[string][]netip.Addr
+	fail  error // makes Resolve and Addresses fail
+}
 
 func (f *fakeIfaces) Resolve(mac string, _ bool) (string, error) {
+	if f.fail != nil {
+		return "", f.fail
+	}
 	if mac == "aa:bb:cc:dd:ee:ff" {
 		return "eth1", nil
 	}
 	return "eth0", nil
 }
-func (f *fakeIfaces) Addresses(l string) ([]netip.Addr, error) { return f.addrs[l], nil }
+func (f *fakeIfaces) Addresses(l string) ([]netip.Addr, error) { return f.addrs[l], f.fail }
 func (f *fakeIfaces) Add(l string, a netip.Addr) error {
 	f.addrs[l] = append(f.addrs[l], a)
 	return nil
@@ -115,5 +122,32 @@ func TestUsesAnnotatedInterface(t *testing.T) {
 	}
 	if !slices.Contains(ifs.addrs["eth1"], netip.MustParseAddr("192.0.2.10")) {
 		t.Fatalf("eth1 = %v", ifs.addrs["eth1"])
+	}
+}
+
+// While the interface cannot be inspected, a release must not be reported as
+// done: the address stays in the report until it is known to be gone.
+func TestKeepsReportingAddressWhileInspectionFails(t *testing.T) {
+	a, ifs, c := setup(t, fa("a", "192.0.2.10", "n1"))
+	ctx := context.Background()
+	if _, err := a.Reconcile(ctx, ctrl.Request{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Delete(ctx, fa("a", "192.0.2.10")); err != nil {
+		t.Fatal(err)
+	}
+	ifs.fail = errors.New("netlink: busy")
+	if _, err := a.Reconcile(ctx, ctrl.Request{}); err != nil {
+		t.Fatal(err)
+	}
+	if r := reported(t, c); !slices.Equal(r, []string{"192.0.2.10"}) {
+		t.Fatalf("reported %v during inspection failure", r)
+	}
+	ifs.fail = nil
+	if _, err := a.Reconcile(ctx, ctrl.Request{}); err != nil {
+		t.Fatal(err)
+	}
+	if r := reported(t, c); len(r) != 0 || slices.Contains(ifs.addrs["eth0"], netip.MustParseAddr("192.0.2.10")) {
+		t.Fatalf("reported %v, addresses %v", r, ifs.addrs["eth0"])
 	}
 }
