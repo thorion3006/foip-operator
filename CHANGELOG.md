@@ -1,6 +1,6 @@
 # Changelog
 
-## v2.0.0 - unreleased
+## v2.0.0 - 2026-12-03
 
 A rewrite based on running v1 in production. See [ARCHITECTURE.md](ARCHITECTURE.md)
 for the design and [MIGRATION.md](MIGRATION.md) for the upgrade, which has no outage.
@@ -37,6 +37,10 @@ for the design and [MIGRATION.md](MIGRATION.md) for the upgrade, which has no ou
   `foip_provider_token_last_success_timestamp_seconds`, and others. An opt-in `PrometheusRule` with
   the matching alerts, and an optional `ServiceMonitor` and `NetworkPolicy`.
 - `EndpointCoverage` condition: warns when an eligible node cannot take over.
+- **Fenced transitions**: a route goes only to a node with a fresh `Healthy` verdict, never
+  over a manual route seen while preparing, routing or verifying, and a failed rollback holds
+  dual ownership instead of bouncing the route. Traffic verification counts only probes that
+  started after the provider confirmed the route.
 - Tests: a table-tested decision engine, envtest integration tests, a server-side chart
   dry-run, and a kind e2e test with a fake netcup API that enforces the real rate limits.
 - The chart is signed with cosign.
