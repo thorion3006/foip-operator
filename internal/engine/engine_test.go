@@ -482,3 +482,19 @@ func TestRollbackDoesNotPingPong(t *testing.T) {
 		})
 	}
 }
+
+// After an accepted failed verification the public path still fails: the
+// address stays Degraded (Ready=False) and is not moved again.
+func TestFailingTrafficKeepsDegradedWithoutRouting(t *testing.T) {
+	st := foipv2.FailoverAddressStatus{Owner: "node-a", Holders: []string{"node-a"}}
+	in := input(st, nodes(), 2)
+	in.Spec.TrafficProbes = []foipv2.Probe{{Name: "edge"}}
+	in.TrafficOK = new(false)
+	d := Decide(in)
+	if d.RouteTo != 0 || d.Status.Transition != nil || d.Status.Phase != foipv2.PhaseDegraded {
+		t.Fatalf("route=%d transition=%+v phase=%s", d.RouteTo, d.Status.Transition, d.Status.Phase)
+	}
+	if c := findCond(d.Status.Conditions, foipv2.ConditionReady); c == nil || c.Status != metav1.ConditionFalse {
+		t.Fatalf("ready=%+v", c)
+	}
+}
