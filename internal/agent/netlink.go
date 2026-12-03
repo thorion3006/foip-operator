@@ -110,8 +110,20 @@ func (Netlink) Remove(name string, addr netip.Addr) error {
 	if err != nil {
 		return err
 	}
-	if err := netlink.AddrDel(l, hostAddr(addr)); err != nil && !errors.Is(err, unix.EADDRNOTAVAIL) {
+	// Delete every configured entry of the address with its actual prefix: it may
+	// have been added by hand with a prefix other than /32 or /128.
+	list, err := netlink.AddrList(l, netlink.FAMILY_ALL)
+	if err != nil {
 		return err
+	}
+	for _, a := range list {
+		ip, ok := netip.AddrFromSlice(a.IP)
+		if !ok || ip.Unmap() != addr {
+			continue
+		}
+		if err := netlink.AddrDel(l, &a); err != nil && !errors.Is(err, unix.EADDRNOTAVAIL) {
+			return err
+		}
 	}
 	return nil
 }

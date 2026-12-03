@@ -498,3 +498,12 @@ func TestFailingTrafficKeepsDegradedWithoutRouting(t *testing.T) {
 		t.Fatalf("ready=%+v", c)
 	}
 }
+
+// A manual route elsewhere while a transition prepares is adopted, not overwritten.
+func TestPreparingAdoptsOutOfBandRoute(t *testing.T) {
+	st, cands := preparing(true)
+	d := Decide(input(st, cands, 3)) // provider now routes to node-c
+	if d.RouteTo != 0 || d.Status.Transition != nil || d.Status.Owner != "node-c" {
+		t.Fatalf("route=%d transition=%+v owner=%q", d.RouteTo, d.Status.Transition, d.Status.Owner)
+	}
+}
