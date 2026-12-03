@@ -431,3 +431,32 @@ func TestRoutedWithTrafficProbesWaitsForFreshVerdict(t *testing.T) {
 		t.Fatalf("holders=%v releaseAt=%v", d.Status.Holders, d.Status.ReleaseAt)
 	}
 }
+
+// After a controller restart verdicts start Unknown: a holding target must not
+// be routed to before fresh checks confirmed it.
+func TestPreparingWaitsForHealthyVerdict(t *testing.T) {
+	st, cands := preparing(true)
+	cands = set(cands, "node-a", func(c *Candidate) { c.Verdict = Unknown })
+	d := Decide(input(st, cands, 1))
+	if d.RouteTo != 0 || d.Status.Phase != foipv2.PhasePreparing || d.Status.Transition == nil {
+		t.Fatalf("route=%d phase=%s", d.RouteTo, d.Status.Phase)
+	}
+	st.Transition.StartedAt = metav1.NewTime(t0.Add(-2 * time.Minute))
+	if d := Decide(input(st, cands, 1)); d.RouteTo != 0 || d.Status.Transition != nil {
+		t.Fatalf("want PrepareTimeout abort, route=%d transition=%+v", d.RouteTo, d.Status.Transition)
+	}
+}
+
+// An out-of-band route during verification is adopted, not rolled back over.
+func TestVerifyingAdoptsOutOfBandRoute(t *testing.T) {
+	in := verifyingStatus(foipv2.Rollback, 2*time.Minute)
+	in.TrafficOK = new(false)
+	in.ProviderServerID = 3 // node-c
+	d := Decide(in)
+	if d.RouteTo != 0 || d.Status.Transition != nil || d.Status.Owner != "node-c" {
+		t.Fatalf("route=%d transition=%+v owner=%q", d.RouteTo, d.Status.Transition, d.Status.Owner)
+	}
+	if !slices.Contains(d.Status.Holders, "node-c") {
+		t.Fatalf("holders=%v", d.Status.Holders)
+	}
+}

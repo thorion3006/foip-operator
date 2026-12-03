@@ -362,6 +362,16 @@ func (x *decider) preparing() {
 		x.requeue(2 * time.Second)
 		return
 	}
+	if target.Verdict != Healthy {
+		// After a restart verdicts start Unknown. Never route before fresh checks
+		// confirmed the target, rollback targets included.
+		if x.in.Now.Sub(t.StartedAt.Time) > PrepareTimeout {
+			x.abort("PrepareTimeout", "the target did not become healthy")
+			return
+		}
+		x.requeue(2 * time.Second)
+		return
+	}
 	if !x.in.ProviderKnown {
 		x.d.Blocked = "provider_error"
 		x.requeue(10 * time.Second)
@@ -435,6 +445,14 @@ func (x *decider) routed() {
 
 func (x *decider) verifying() {
 	t := x.st.Transition
+	if x.in.ProviderKnown && x.in.ProviderServerID != 0 && x.providerNode() != t.To {
+		// The provider routes elsewhere since our route was confirmed: someone else
+		// moved it. Adopt theirs; never roll back or hold over their route.
+		x.event(true, "TransitionSuperseded", "Transition %s superseded: provider now routes to server %d", t.ID, x.in.ProviderServerID)
+		x.st.Transition = nil
+		x.steady()
+		return
+	}
 	x.st.Phase = foipv2.PhaseVerifying
 	x.st.Owner = t.To
 	if x.in.TrafficOK == nil && len(x.in.Spec.TrafficProbes) > 0 && x.in.Now.Sub(t.RoutedAt.Time) <= seconds(x.in.Spec.VerifyTimeoutSeconds) {
