@@ -460,3 +460,25 @@ func TestVerifyingAdoptsOutOfBandRoute(t *testing.T) {
 		t.Fatalf("holders=%v", d.Status.Holders)
 	}
 }
+
+// A failed rollback, or a rollback to a skipped node, holds dual ownership
+// instead of bouncing the route between the two nodes.
+func TestRollbackDoesNotPingPong(t *testing.T) {
+	for name, mod := range map[string]func(*Input){
+		"rollback of a rollback": func(in *Input) { in.Status.Transition.Reason = "Rollback" },
+		"skipped rollback target": func(in *Input) {
+			in.Candidates = set(in.Candidates, "node-b", func(c *Candidate) { c.SkippedUntil = t0.Add(time.Minute) })
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := verifyingStatus(foipv2.Rollback, 2*time.Minute)
+			in.TrafficOK = new(false)
+			in.Candidates = set(in.Candidates, "node-b", func(c *Candidate) { c.Verdict, c.Holding = Healthy, true })
+			mod(&in)
+			d := Decide(in)
+			if d.RouteTo != 0 || d.Status.Transition != nil || d.Status.Phase != foipv2.PhaseDegraded {
+				t.Fatalf("route=%d transition=%+v phase=%s", d.RouteTo, d.Status.Transition, d.Status.Phase)
+			}
+		})
+	}
+}

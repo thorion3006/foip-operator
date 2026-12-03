@@ -30,6 +30,8 @@ const (
 	SkipAfterFailure = 5 * time.Minute
 	// SkipAfterRollback is how long a target that failed traffic verification is skipped.
 	SkipAfterRollback = 10 * time.Minute
+	// ReasonRollback is the transition reason of a rollback after failed verification.
+	ReasonRollback = "Rollback"
 )
 
 // Candidate is one eligible node as observed now.
@@ -472,12 +474,16 @@ func (x *decider) verifying() {
 		x.event(true, "VerificationFailed", "Transition %s: traffic probes failed; accepted %s as owner", t.ID, t.To)
 		x.commit(false)
 	case foipv2.Rollback:
-		if from, ok := x.byNm[t.From]; ok && t.From != "" && from.Verdict != Failed && from.AgentReady {
+		// A failed rollback never starts another rollback, and a skipped node is
+		// never a rollback target: both would bounce the route until the budget ran out.
+		from, ok := x.byNm[t.From]
+		if ok && t.From != "" && t.Reason != ReasonRollback && from.Verdict != Failed && from.AgentReady &&
+			!from.SkippedUntil.After(x.in.Now) {
 			x.event(true, "VerificationFailed", "Transition %s: traffic probes failed; rolling back to %s", t.ID, t.From)
 			x.d.Skips = append(x.d.Skips, Skip{Node: t.To, Until: x.in.Now.Add(SkipAfterRollback)})
 			id := x.in.NewID()
-			x.st.Transition = &foipv2.Transition{ID: id, From: t.To, To: t.From, Reason: "Rollback", StartedAt: x.now()}
-			x.d.FailoverReason = "Rollback"
+			x.st.Transition = &foipv2.Transition{ID: id, From: t.To, To: t.From, Reason: ReasonRollback, StartedAt: x.now()}
+			x.d.FailoverReason = ReasonRollback
 			x.preparing()
 			return
 		}
