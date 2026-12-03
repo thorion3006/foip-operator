@@ -36,6 +36,12 @@ current owner, and only takes over routing once you unpause it.
 
 ## 1. Before you start
 
+- Use 2.0.1 or later. In 2.0.0 the `FailoverAddress` CRD declared the short name `foip`, which
+  v1's `FailoverIp` CRD also uses, so the v2 CRD is not Established while the v1 CRDs exist. A
+  GitOps tool that prunes the v1 CRDs only after the v2 CRDs are healthy (Argo CD) then waits
+  forever. If you are stuck there, delete the v1 node agent DaemonSet, then the `failoverips` and
+  `failoverprobes` CRDs; the address stays on the owner's NIC.
+
 - `kubectl get failoverip -A` shows the address `Succeeded` on a node. Note it.
 - Check that the provider agrees, in the SCP UI or API.
 - Keep the v1 values file for a rollback.
@@ -45,8 +51,8 @@ current owner, and only takes over routing once you unpause it.
 Helm installs `crds/` only on `helm install`, never on upgrade:
 
 ```sh
-kubectl apply --server-side -f https://raw.githubusercontent.com/thorion3006/foip-operator/v2.0.0/config/crd/bases/foip.noshoes.xyz_failoveraddresses.yaml
-kubectl apply --server-side -f https://raw.githubusercontent.com/thorion3006/foip-operator/v2.0.0/config/crd/bases/foip.noshoes.xyz_failovernodes.yaml
+kubectl apply --server-side -f https://raw.githubusercontent.com/thorion3006/foip-operator/v2.0.1/config/crd/bases/foip.noshoes.xyz_failoveraddresses.yaml
+kubectl apply --server-side -f https://raw.githubusercontent.com/thorion3006/foip-operator/v2.0.1/config/crd/bases/foip.noshoes.xyz_failovernodes.yaml
 ```
 
 Renderers that template CRDs as ordinary manifests (for example kustomize
@@ -74,7 +80,7 @@ Add `paused: true` to every address for the first rollout.
 ## 4. Upgrade
 
 ```sh
-helm upgrade foip-operator oci://ghcr.io/thorion3006/foip-operator --version 2.0.0 \
+helm upgrade foip-operator oci://ghcr.io/thorion3006/foip-operator --version 2.0.1 \
   -n foip-system -f values-v2.yaml
 ```
 

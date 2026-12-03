@@ -348,7 +348,7 @@ type FailoverAddressStatus struct {
 // FailoverAddress keeps a netcup failover IP on a node that can serve it.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
-// +kubebuilder:resource:scope=Cluster,shortName=fa;foip
+// +kubebuilder:resource:scope=Cluster,shortName=fa
 // +kubebuilder:printcolumn:name="Address",type=string,JSONPath=".spec.address"
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=".status.phase"
 // +kubebuilder:printcolumn:name="Owner",type=string,JSONPath=".status.owner"

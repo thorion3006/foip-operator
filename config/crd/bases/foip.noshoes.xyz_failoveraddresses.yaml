@@ -13,7 +13,6 @@ spec:
     plural: failoveraddresses
     shortNames:
     - fa
-    - foip
     singular: failoveraddress
   scope: Cluster
   versions:

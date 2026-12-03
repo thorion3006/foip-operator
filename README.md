@@ -19,7 +19,7 @@ v2 is a rewrite based on running v1 in production. See
 [ARCHITECTURE.md](ARCHITECTURE.md) for the design and the lessons behind it, and
 [MIGRATION.md](MIGRATION.md) for [why to upgrade](MIGRATION.md#why-migrate)
 from v1 and how to do it with no outage. Release notes:
-[v2.0.0](https://github.com/thorion3006/foip-operator/releases/tag/v2.0.0).
+[v2.0.1](https://github.com/thorion3006/foip-operator/releases/tag/v2.0.1).
 
 This repository was developed with assistance from AI tools. Human review is
 still expected for changes that affect production behavior, security or
@@ -92,7 +92,7 @@ metrics:
 
 ```sh
 helm install foip-operator oci://ghcr.io/thorion3006/foip-operator \
-  --namespace foip-system --version 2.0.0 -f values.yaml
+  --namespace foip-system --version 2.0.1 -f values.yaml
 ```
 
 ### 4. Point your gateway Service at it

@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.0.1 - 2026-12-03
+
+Fixes the v1 -> v2 upgrade. Upgrade from 2.0.0 or v1 in place.
+
+### Fixed
+
+- **CRD short name clash with v1.** The `FailoverAddress` CRD declared the short name `foip`,
+  which v1's `FailoverIp` CRD also uses. While both existed the v2 CRD was not Established, so
+  the v2 controller could not start, and Argo CD (which prunes v1 only after v2 is healthy)
+  deadlocked mid-sync. The short name is now only `fa`. A test keeps v2 names clear of v1's.
+
 ## v2.0.0 - 2026-12-03
 
 A rewrite based on running v1 in production. See [ARCHITECTURE.md](ARCHITECTURE.md)
