@@ -19,7 +19,7 @@ v2 is a rewrite based on running v1 in production. See
 [ARCHITECTURE.md](ARCHITECTURE.md) for the design and the lessons behind it, and
 [MIGRATION.md](MIGRATION.md) for [why to upgrade](MIGRATION.md#why-migrate)
 from v1 and how to do it with no outage. Release notes:
-[v2.0.1](https://github.com/thorion3006/foip-operator/releases/tag/v2.0.1).
+[v2.0.2](https://github.com/thorion3006/foip-operator/releases/tag/v2.0.2).
 
 This repository was developed with assistance from AI tools. Human review is
 still expected for changes that affect production behavior, security or
@@ -36,6 +36,7 @@ thanks to Niklas Beierl for the original project.
   continuously, decides the owner, and routes the IP through the netcup SCP API
   within its rate limits (10 routes per 5 min, 20 per hour).
 - The **agent** (DaemonSet, host network) adds the address to the owner's NIC
+  (scope host, so it is never a source address or an advertised node address)
   and removes it from nodes that should no longer hold it. Each agent reports in
   its own `FailoverNode` object.
 - A Service with `loadBalancerClass: foip.noshoes.xyz/netcup` gets the address
@@ -92,7 +93,7 @@ metrics:
 
 ```sh
 helm install foip-operator oci://ghcr.io/thorion3006/foip-operator \
-  --namespace foip-system --version 2.0.1 -f values.yaml
+  --namespace foip-system --version 2.0.2 -f values.yaml
 ```
 
 ### 4. Point your gateway Service at it

@@ -30,6 +30,12 @@ jobs:
           make version-check
           make release-readiness
 
+      - name: Netlink tests in a network namespace
+        # The agent's real netlink code (scope host, normalize, remove) needs NET_ADMIN.
+        run: |
+          go test -c -o /tmp/agent.test ./internal/agent/
+          sudo FOIP_NETLINK_TESTS=1 unshare -n /tmp/agent.test -test.run Netlink -test.v
+
       - name: Check for uncommitted changes
         run: |
           git diff --exit-code -- go.mod go.sum config/ api/ internal/

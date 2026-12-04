@@ -21,6 +21,9 @@ import (
 type fakeIfaces struct {
 	addrs map[string][]netip.Addr
 	fail  error // makes Resolve and Addresses fail
+	// normalized counts Normalize calls; normalizeErr makes Normalize delete the address and fail
+	normalized   int
+	normalizeErr error
 }
 
 func (f *fakeIfaces) Resolve(mac string, _ bool) (string, error) {
@@ -36,6 +39,15 @@ func (f *fakeIfaces) Addresses(l string) ([]netip.Addr, error) { return f.addrs[
 func (f *fakeIfaces) Add(l string, a netip.Addr) error {
 	f.addrs[l] = append(f.addrs[l], a)
 	return nil
+}
+func (f *fakeIfaces) Normalize(l string, a netip.Addr) (bool, error) {
+	f.normalized++
+	if f.normalizeErr != nil {
+		// like Netlink.Normalize when AddrAdd fails after deleting the old copy
+		f.addrs[l] = slices.DeleteFunc(f.addrs[l], func(x netip.Addr) bool { return x == a })
+		return true, f.normalizeErr
+	}
+	return false, nil
 }
 func (f *fakeIfaces) Remove(l string, a netip.Addr) error {
 	f.addrs[l] = slices.DeleteFunc(f.addrs[l], func(x netip.Addr) bool { return x == a })
@@ -149,5 +161,38 @@ func TestKeepsReportingAddressWhileInspectionFails(t *testing.T) {
 	}
 	if r := reported(t, c); len(r) != 0 || slices.Contains(ifs.addrs["eth0"], netip.MustParseAddr("192.0.2.10")) {
 		t.Fatalf("reported %v, addresses %v", r, ifs.addrs["eth0"])
+	}
+}
+
+func TestNormalizesAddressAlreadyHeld(t *testing.T) {
+	a, ifs, c := setup(t, fa("a", "192.0.2.10", "n1"))
+	ifs.addrs["eth0"] = append(ifs.addrs["eth0"], netip.MustParseAddr("192.0.2.10")) // added by an older agent
+	if _, err := a.Reconcile(context.Background(), ctrl.Request{}); err != nil {
+		t.Fatal(err)
+	}
+	if ifs.normalized != 1 {
+		t.Fatalf("Normalize calls = %d, want 1", ifs.normalized)
+	}
+	if r := reported(t, c); !slices.Equal(r, []string{"192.0.2.10"}) {
+		t.Fatalf("reported %v", r)
+	}
+}
+
+func TestStopsReportingAddressLostByFailedNormalize(t *testing.T) {
+	a, ifs, c := setup(t, fa("a", "192.0.2.10", "n1"))
+	ifs.addrs["eth0"] = append(ifs.addrs["eth0"], netip.MustParseAddr("192.0.2.10"))
+	ifs.normalizeErr = errors.New("netlink: no buffer space")
+	if _, err := a.Reconcile(context.Background(), ctrl.Request{}); err != nil {
+		t.Fatal(err) // interface errors go to the FailoverNode status, not the result
+	}
+	if r := reported(t, c); len(r) != 0 {
+		t.Fatalf("reported %v for an address that is no longer on the interface", r)
+	}
+	ifs.normalizeErr = nil
+	if _, err := a.Reconcile(context.Background(), ctrl.Request{}); err != nil {
+		t.Fatal(err)
+	}
+	if r := reported(t, c); !slices.Equal(r, []string{"192.0.2.10"}) {
+		t.Fatalf("reported %v after recovery", r)
 	}
 }

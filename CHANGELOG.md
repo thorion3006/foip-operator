@@ -1,5 +1,20 @@
 # Changelog
 
+## v2.0.2 - 2026-12-04
+
+Upgrade in place from 2.0.x. On upgrade each owner re-adds its address once (a gap of microseconds).
+
+### Fixed
+
+- **The failover IP leaked into node address discovery.** The agent added the address with
+  scope global, so node agents that publish a node's addresses treated it as one. On Talos,
+  discovery advertised it as an address of the owning control plane and KubePrism on every
+  node health-checked `<failover IP>:6443` outside KubeSpan, in cleartext over the public NIC.
+  The agent now adds the address with scope host (still delivered locally, never chosen as a
+  source address), and rewrites a copy it already holds in another form
+  (`foip_agent_address_operations_total{operation="normalize"}`). IPv4 only: the kernel
+  ignores the scope of IPv6 addresses, so an IPv6 failover address is still advertised.
+
 ## v2.0.1 - 2026-12-03
 
 Fixes the v1 -> v2 upgrade. Upgrade from 2.0.0 or v1 in place.

@@ -182,7 +182,7 @@ Metrics (labels are the `FailoverAddress` name, never the IP):
 | `foip_route_budget_remaining{failoveraddress,window}` | 5m and 1h |
 | `foip_provider_requests_total{operation,result}` | SCP calls |
 | `foip_provider_token_last_success_timestamp_seconds{secret}` | Last good token refresh (the refresh token dies after 30 days unused) |
-| `foip_agent_address_operations_total{operation,result}` | Agent netlink changes |
+| `foip_agent_address_operations_total{operation,result}` | Agent netlink changes (`add`, `remove`, `normalize`) |
 | `foip_agent_heartbeat_timestamp_seconds` | Agent liveness |
 
 The chart ships a `PrometheusRule` (opt-in) with: owner has 0 local endpoints

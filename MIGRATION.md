@@ -51,8 +51,8 @@ current owner, and only takes over routing once you unpause it.
 Helm installs `crds/` only on `helm install`, never on upgrade:
 
 ```sh
-kubectl apply --server-side -f https://raw.githubusercontent.com/thorion3006/foip-operator/v2.0.1/config/crd/bases/foip.noshoes.xyz_failoveraddresses.yaml
-kubectl apply --server-side -f https://raw.githubusercontent.com/thorion3006/foip-operator/v2.0.1/config/crd/bases/foip.noshoes.xyz_failovernodes.yaml
+kubectl apply --server-side -f https://raw.githubusercontent.com/thorion3006/foip-operator/v2.0.2/config/crd/bases/foip.noshoes.xyz_failoveraddresses.yaml
+kubectl apply --server-side -f https://raw.githubusercontent.com/thorion3006/foip-operator/v2.0.2/config/crd/bases/foip.noshoes.xyz_failovernodes.yaml
 ```
 
 Renderers that template CRDs as ordinary manifests (for example kustomize
@@ -80,7 +80,7 @@ Add `paused: true` to every address for the first rollout.
 ## 4. Upgrade
 
 ```sh
-helm upgrade foip-operator oci://ghcr.io/thorion3006/foip-operator --version 2.0.1 \
+helm upgrade foip-operator oci://ghcr.io/thorion3006/foip-operator --version 2.0.2 \
   -n foip-system -f values-v2.yaml
 ```
 

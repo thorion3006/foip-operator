@@ -10,6 +10,8 @@ import (
 	"sort"
 	"time"
 
+	"github.com/go-logr/logr"
+
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -128,6 +130,14 @@ func (a *Agent) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, err
 			log.Info("Added failover address", "address", ip, "interface", link)
 			held[ip] = true
 		case desired[ip]:
+			// A failed rewrite may have deleted the old copy: report the address only while it
+			// is known to be on the interface, so the engine never routes to a node without it.
+			if stillHeld, err := a.normalize(log, link, ip); err != nil {
+				errs = append(errs, err)
+				if !stillHeld {
+					continue
+				}
+			}
 			held[ip] = true
 		case has:
 			err := a.Interfaces.Remove(link, ip)
@@ -158,6 +168,24 @@ func (a *Agent) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, err
 		log.Error(err, "Could not converge failover addresses")
 	}
 	return ctrl.Result{RequeueAfter: Resync}, nil
+}
+
+// normalize rewrites a held address that is not in the agent's form: an older agent added it with
+// scope global, which Talos publishes as a node address (KubePrism then dials it in cleartext).
+// It reports whether the address is still held: false only when the rewrite deleted a copy and
+// then failed.
+func (a *Agent) normalize(log logr.Logger, link string, ip netip.Addr) (bool, error) {
+	changed, err := a.Interfaces.Normalize(link, ip)
+	if changed || err != nil {
+		metrics.AgentAddressOperations.WithLabelValues("normalize", result(err)).Inc()
+	}
+	if err != nil {
+		return !changed, fmt.Errorf("normalizing %s on %s: %w", ip, link, err)
+	}
+	if changed {
+		log.Info("Normalized failover address to scope host", "address", ip, "interface", link)
+	}
+	return true, nil
 }
 
 func result(err error) string {

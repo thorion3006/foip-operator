@@ -17,8 +17,11 @@ type Interfaces interface {
 	Resolve(mac string, v6 bool) (string, error)
 	// Addresses returns the addresses on the interface.
 	Addresses(link string) ([]netip.Addr, error)
-	// Add adds addr as a host route address (/32 or /128).
+	// Add adds addr as a host route address (/32 or /128, scope host).
 	Add(link string, addr netip.Addr) error
+	// Normalize rewrites a present addr that is not in Add's form (for example added by an
+	// older agent with scope global, or by hand with another prefix). It reports whether it did.
+	Normalize(link string, addr netip.Addr) (bool, error)
 	// Remove removes addr.
 	Remove(link string, addr netip.Addr) error
 }
@@ -84,7 +87,10 @@ func hostAddr(addr netip.Addr) *netlink.Addr {
 	if addr.Is6() {
 		bits = 128
 	}
-	a := &netlink.Addr{IPNet: &net.IPNet{IP: net.IP(addr.AsSlice()), Mask: net.CIDRMask(bits, bits)}}
+	// Scope host (IPv4; the kernel ignores it for IPv6): the address is delivered locally but is
+	// never a source address for outbound traffic, and node agents that publish addresses (Talos
+	// discovery, which feeds KubePrism, skips scope >= link) do not advertise it.
+	a := &netlink.Addr{IPNet: &net.IPNet{IP: net.IP(addr.AsSlice()), Mask: net.CIDRMask(bits, bits)}, Scope: unix.RT_SCOPE_HOST}
 	if addr.Is6() {
 		// No duplicate address detection: the address is routed to us, and DAD would delay it.
 		a.Flags = unix.IFA_F_NODAD
@@ -93,15 +99,57 @@ func hostAddr(addr netip.Addr) *netlink.Addr {
 }
 
 // Add implements Interfaces.
-func (Netlink) Add(name string, addr netip.Addr) error {
+func (n Netlink) Add(name string, addr netip.Addr) error {
+	_, err := n.Normalize(name, addr)
+	return err
+}
+
+// conforms reports whether a configured address is in hostAddr's form. The kernel derives an
+// IPv6 address's scope from the address itself and ignores the requested one, so only IPv4
+// can be scope host; checking IPv6 scope would rewrite the address on every reconcile.
+func conforms(a netlink.Addr) bool {
+	ones, bits := a.Mask.Size()
+	if ones != bits {
+		return false
+	}
+	return bits == 128 || a.Scope == unix.RT_SCOPE_HOST
+}
+
+// Normalize implements Interfaces. It also adds addr when it is absent: every entry of addr
+// that is not in hostAddr's form is deleted, then the host-scoped /32 or /128 is added.
+func (Netlink) Normalize(name string, addr netip.Addr) (bool, error) {
 	l, err := netlink.LinkByName(name)
 	if err != nil {
-		return err
+		return false, err
+	}
+	list, err := netlink.AddrList(l, netlink.FAMILY_ALL)
+	if err != nil {
+		return false, err
+	}
+	ok, changed := false, false
+	for _, a := range list {
+		ip, valid := netip.AddrFromSlice(a.IP)
+		if !valid || ip.Unmap() != addr {
+			continue
+		}
+		if conforms(a) {
+			ok = true
+			continue
+		}
+		// The kernel keys addresses by prefix, so a /32 scope-global copy must go before the
+		// host-scoped one can be added. Incoming traffic pauses for the gap (microseconds).
+		if err := netlink.AddrDel(l, &a); err != nil && !errors.Is(err, unix.EADDRNOTAVAIL) {
+			return changed, err
+		}
+		changed = true
+	}
+	if ok {
+		return changed, nil
 	}
 	if err := netlink.AddrAdd(l, hostAddr(addr)); err != nil && !errors.Is(err, unix.EEXIST) {
-		return err
+		return changed, err
 	}
-	return nil
+	return true, nil
 }
 
 // Remove implements Interfaces.
